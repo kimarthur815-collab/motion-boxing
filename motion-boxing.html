@@ -1,0 +1,1319 @@
+<!DOCTYPE html>
+<!--
+  모션 복싱 (프로토타입)
+  - 카메라는 https 주소나 localhost에서만 켜집니다. (PC에서 파일을 바로 열면 Chrome은 대체로 허용, 폰은 https 호스팅 필요)
+  - 인식: MediaPipe Pose Landmarker (Lite/Full), 렌더링: three.js r170
+-->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>모션 복싱</title>
+<meta name="description" content="웹캠이나 폰 전면 카메라로 몸 동작을 인식해 싸우는 3D 복싱 게임 프로토타입.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Noto+Sans+KR:wght@400;700;900&display=swap">
+<style>
+:root{--bg:#1d0b10;--ink:#fff5ee;--dim:#dcc6bb;--me:#2f74ff;--op:#e8312a;--gold:#ffc933;--card:rgba(29,11,16,.9);--line:rgba(255,236,226,.2);color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR",system-ui,-apple-system,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#app{position:fixed;inset:0;overflow:hidden;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#gl,#fx{position:absolute;inset:0;width:100%;height:100%;display:block}
+#fx{pointer-events:none}
+.safe{padding:max(10px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+
+/* HUD */
+#hud{position:absolute;inset:0;pointer-events:none}
+.bars{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:clamp(8px,2vw,18px);align-items:end;max-width:980px;margin:0 auto}
+.nm{display:flex;justify-content:space-between;gap:8px;font-weight:900;font-size:15px;line-height:1.2;margin-bottom:5px;text-shadow:0 1px 3px #000}
+.nm em{font-style:normal;font-variant-numeric:tabular-nums;color:var(--dim)}
+.hp{height:clamp(14px,2.2vw,18px);background:rgba(0,0,0,.55);border:2px solid #fff;border-radius:3px;overflow:hidden;transform:skewX(-14deg)}
+.hp i{display:block;height:100%;width:100%;background:var(--me);box-shadow:inset 0 -5px 0 rgba(0,0,0,.2);transition:width .2s}
+.op .hp{transform:skewX(14deg)}
+.op .hp i{margin-left:auto;background:var(--op)}
+.clock{font:400 clamp(32px,6vw,46px)/1 "Black Han Sans",sans-serif;text-shadow:0 2px 0 #000;min-width:2.5em;text-align:center;font-variant-numeric:tabular-nums}
+#callout{position:absolute;left:50%;top:24%;transform:translate(-50%,-50%);font:400 clamp(34px,7vw,64px)/1 "Black Han Sans",sans-serif;color:#fff;-webkit-text-stroke:2px #000;text-shadow:0 4px 0 #000;opacity:0;white-space:nowrap}
+#callout.show{animation:pop .75s ease-out forwards}
+#callout.good{color:var(--gold)}#callout.bad{color:#ff5b50}
+@keyframes pop{0%{opacity:0;transform:translate(-50%,-50%) scale(1.7)}14%{opacity:1;transform:translate(-50%,-50%) scale(1)}72%{opacity:1}100%{opacity:0;transform:translate(-50%,-64%)}}
+#combo{position:absolute;left:max(14px,env(safe-area-inset-left));top:calc(max(10px,env(safe-area-inset-top)) + 62px);font:400 clamp(26px,4.6vw,38px)/1 "Black Han Sans",sans-serif;color:var(--gold);-webkit-text-stroke:1px #000;text-shadow:0 3px 0 #000;opacity:0;transition:opacity .25s}
+#combo.on{opacity:1}
+#guardTag{position:absolute;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);padding:5px 14px;border-radius:999px;background:rgba(0,0,0,.6);border:2px solid var(--line);font-weight:900;font-size:14px;color:var(--dim)}
+#guardTag.on{border-color:var(--gold);color:var(--gold)}
+.pad-on #guardTag{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 180px)}
+#lost{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:14px 22px;border-radius:12px;background:rgba(0,0,0,.75);border:2px solid var(--gold);font-weight:900;font-size:18px;text-align:center}
+#tools{position:absolute;right:max(12px,env(safe-area-inset-right));top:calc(max(10px,env(safe-area-inset-top)) + 60px);display:flex;gap:6px}
+#tools button{min-width:44px;height:44px;padding:0 12px;border-radius:10px;background:rgba(0,0,0,.55);border:1px solid var(--line);font-weight:700;font-size:14px}
+
+/* camera preview */
+#cam{position:absolute;left:max(12px,env(safe-area-inset-left));bottom:max(12px,env(safe-area-inset-bottom));width:clamp(120px,24vw,240px);aspect-ratio:4/3;border-radius:10px;overflow:hidden;border:2px solid rgba(255,255,255,.8);background:#000;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+#cam video,#cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:fill}
+#cam video{transform:scaleX(-1)}
+#cam.big{left:50%;top:max(14px,env(safe-area-inset-top));bottom:auto;transform:translateX(-50%);border-width:3px}
+#perf{position:absolute;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));font-size:13px;line-height:1.5;padding:7px 10px;border-radius:8px;background:rgba(0,0,0,.6);border:1px solid var(--line);font-variant-numeric:tabular-nums;text-align:right;pointer-events:none}
+#perf b{color:var(--gold);font-weight:900}
+#dbg{position:absolute;left:max(12px,env(safe-area-inset-left));top:calc(max(10px,env(safe-area-inset-top)) + 104px);width:min(300px,78vw);font-size:13px;line-height:1.3;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.66);border:1px solid var(--line);pointer-events:none;font-variant-numeric:tabular-nums}
+#dbg h4{margin:4px 0 2px;font-size:13px;color:var(--gold)}
+.dr{display:grid;grid-template-columns:5.4em minmax(0,1fr) 4.6em;gap:6px;align-items:center;margin:2px 0}
+.dr i{height:7px;border-radius:4px;background:linear-gradient(90deg,var(--gold) var(--w),rgba(255,255,255,.14) var(--w))}
+.dr em{font-style:normal;text-align:right;color:var(--dim)}
+
+/* touch pad (practice) */
+#pad{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-between;align-items:flex-end;gap:10px;pointer-events:none;padding:0 max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+#pad .cl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;pointer-events:auto;width:min(47vw,280px)}
+#pad button{height:52px;border-radius:12px;background:rgba(0,0,0,.6);border:2px solid var(--line);font-weight:900;font-size:14px;white-space:nowrap;touch-action:none}
+#pad button.on{border-color:var(--gold);color:var(--gold)}
+#pad [data-p]{border-color:rgba(47,116,255,.7)}
+
+/* panels */
+.panel{position:absolute;inset:0;display:grid;place-items:center;overflow:auto;background:radial-gradient(ellipse at 50% 40%,rgba(29,11,16,.2),rgba(29,11,16,.84))}
+.card{width:min(560px,100%);background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(18px,4vw,30px);box-shadow:0 20px 60px rgba(0,0,0,.5)}
+#menu{place-items:center}
+@media (min-width:1000px){#menu{place-items:center start;padding-left:6vw}}
+h1{font:400 clamp(44px,9vw,64px)/1.02 "Black Han Sans",sans-serif;margin:0 0 10px}
+h1 span{color:var(--gold)}
+h2{font:400 clamp(26px,5vw,34px)/1.1 "Black Han Sans",sans-serif;margin:0 0 10px}
+.lead{margin:0 0 18px;color:var(--dim);font-size:16px}
+.go{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.go button,.row button{min-height:52px;padding:0 18px;border-radius:12px;font-size:17px;font-weight:900;background:rgba(255,255,255,.08);border:2px solid var(--line)}
+.go .pri,.row .pri{background:var(--gold);border-color:var(--gold);color:#1d0b10}
+.msg{margin:14px 0 0;padding:10px 12px;border-radius:10px;background:rgba(232,49,42,.16);border:1px solid rgba(232,49,42,.6);font-size:15px}
+.opts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 14px;align-items:center;margin:20px 0 16px;font-size:15px}
+.opts>label{color:var(--dim);font-weight:700}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{min-height:44px;padding:0 13px;border-radius:10px;background:rgba(255,255,255,.07);border:1px solid var(--line);font-weight:700;font-size:15px}
+.seg button[aria-pressed=true]{background:#fff;color:#1d0b10;border-color:#fff}
+input[type=range]{width:100%;height:44px;accent-color:var(--gold);margin:0}
+output{color:var(--gold);font-weight:900;margin-left:4px}
+@media (max-width:480px){.opts{grid-template-columns:minmax(0,1fr);gap:6px}.opts>label{margin-top:6px}.go{grid-template-columns:minmax(0,1fr)}}
+.how{margin:0;padding:14px 0 0;border-top:1px solid var(--line);list-style:none;display:grid;gap:7px;font-size:15px;color:var(--dim)}
+.how b{color:var(--ink);margin-right:6px}
+.small{width:min(440px,100%);text-align:center}
+.prog{height:10px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden;margin:14px 0 8px}
+.prog i{display:block;height:100%;width:0;background:var(--gold);transition:width .15s}
+.prog.ind i{width:35%!important;animation:ind 1.1s linear infinite}
+@keyframes ind{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+.sub{color:var(--dim);font-size:15px;margin:0 0 14px;min-height:1.5em}
+.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+#calib{place-items:end center;background:none;pointer-events:none}
+#calib .card{pointer-events:auto;margin:0 0 max(14px,env(safe-area-inset-bottom));display:grid;grid-template-columns:72px minmax(0,1fr);gap:4px 16px;align-items:center;text-align:left}
+#calib h2{font-size:clamp(21px,4.4vw,28px);margin:0}
+#calib p{margin:0;color:var(--dim)}
+#calib .row{grid-column:1/-1;justify-content:flex-start;margin-top:8px}
+.ring{width:72px;height:72px;grid-row:span 2;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:9}
+.ring circle:first-child{stroke:rgba(255,255,255,.15)}
+.ring circle:last-child{stroke:var(--gold);stroke-linecap:round;stroke-dasharray:276.5;stroke-dashoffset:276.5;transition:stroke-dashoffset .1s}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0 18px}
+.stats div{padding:10px 6px;border-radius:10px;background:rgba(255,255,255,.06);border:1px solid var(--line)}
+.stats b{display:block;font:400 clamp(24px,5vw,30px)/1.1 "Black Han Sans",sans-serif;color:var(--gold)}
+.stats span{font-size:13px;color:var(--dim)}
+</style>
+</head>
+<body>
+<div id="app">
+<canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
+
+<div id="hud" class="safe" hidden>
+  <div class="bars">
+    <div class="side me"><div class="nm"><span>나</span><em id="hpMeN">100</em></div><div class="hp"><i id="hpMe"></i></div></div>
+    <div class="clock" id="timer">1:30</div>
+    <div class="side op"><div class="nm"><em id="hpOpN">100</em><span>불도저</span></div><div class="hp"><i id="hpOp"></i></div></div>
+  </div>
+  <div id="combo"></div>
+  <div id="callout"></div>
+  <div id="guardTag">가드</div>
+  <div id="lost" hidden>카메라에 몸이 안 보여요<br>다시 화면 안으로 들어와 주세요</div>
+</div>
+
+<div id="tools" hidden>
+  <button id="bPause" aria-label="일시정지">II</button>
+  <button id="bView">시점</button>
+  <button id="bFull">전체화면</button>
+</div>
+
+<div id="cam" hidden><video id="vid" playsinline muted></video><canvas id="ov"></canvas></div>
+<div id="perf" hidden></div>
+<div id="dbg" hidden></div>
+
+<div id="pad" hidden>
+  <div class="cl">
+    <button data-k="L">← 빼기</button><button data-k="R">빼기 →</button>
+    <button data-k="D">↓ 숙이기</button><button data-k="G">가드</button>
+  </div>
+  <div class="cl">
+    <button data-p="L:jab">잽</button><button data-p="R:cross">스트레이트</button>
+    <button data-p="L:hook">왼 훅</button><button data-p="R:hook">오른 훅</button>
+    <button data-p="L:upper">왼 어퍼</button><button data-p="R:upper">오른 어퍼</button>
+  </div>
+</div>
+
+<section id="menu" class="panel safe">
+  <div class="card">
+    <h1>모션 <span>복싱</span></h1>
+    <p class="lead">카메라가 몸을 읽어서 펀치를 뻗는 순간 바로 나가요. 상대 장갑이 빛나며 예고하면 머리를 빼거나 숙이고, 양손을 얼굴 앞에 붙이면 가드예요.</p>
+    <div class="go">
+      <button id="bCam" class="pri">카메라로 시작</button>
+      <button id="bKey">카메라 없이 연습</button>
+    </div>
+    <div id="msg" class="msg" hidden></div>
+    <div class="opts">
+      <label>인식 모델</label>
+      <div class="seg" data-s="model"><button data-v="lite">빠름 (Lite)</button><button data-v="full">정확 (Full)</button></div>
+      <label>난이도</label>
+      <div class="seg" data-s="diff"><button data-v="easy">쉬움</button><button data-v="normal">보통</button><button data-v="hard">어려움</button></div>
+      <label for="sens">펀치 감도<output id="sensV"></output></label>
+      <input id="sens" type="range" min="0.6" max="1.6" step="0.05">
+      <label>시점</label>
+      <div class="seg" data-s="view"><button data-v="third">3인칭</button><button data-v="first">1인칭</button></div>
+      <label>감지 신호</label>
+      <div class="seg" data-s="debug"><button data-v="false">숨기기</button><button data-v="true">보기</button></div>
+    </div>
+    <ul class="how">
+      <li><b>자리</b>카메라에서 1.5~2m. 상체와 뻗은 팔이 다 보이게, 밝은 곳에서.</li>
+      <li><b>공격</b>잽 · 스트레이트 · 훅 · 어퍼컷을 구분해요. 감도가 안 맞으면 감지 신호를 켜고 조절하세요.</li>
+      <li><b>키보드</b>J 잽 · K 스트레이트 · U/I 훅 · N/M 어퍼 · A/D 빼기 · S 숙이기 · Space 가드 · P 일시정지</li>
+    </ul>
+  </div>
+</section>
+
+<section id="load" class="panel safe" hidden>
+  <div class="card small">
+    <h2 id="loadT">카메라 켜는 중…</h2>
+    <div class="prog ind" id="loadP"><i id="loadBar"></i></div>
+    <p class="sub" id="loadS"></p>
+    <div class="row"><button id="bLoadCancel">취소</button></div>
+  </div>
+</section>
+
+<section id="calib" class="panel safe" hidden>
+  <div class="card small">
+    <svg class="ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="44"/><circle id="calRing" cx="50" cy="50" r="44"/></svg>
+    <h2>가드 자세로 잠깐 멈춰 주세요</h2>
+    <p id="calHint">카메라 앞에 서 주세요</p>
+    <div class="row"><button id="bCalCancel">취소</button></div>
+  </div>
+</section>
+
+<section id="pause" class="panel safe" hidden>
+  <div class="card small">
+    <h2>일시정지</h2>
+    <p class="sub">숨 고르고 오세요.</p>
+    <div class="row"><button id="bResume" class="pri">계속</button><button id="bRecal">다시 보정</button><button id="bQuit">메뉴로</button></div>
+  </div>
+</section>
+
+<section id="result" class="panel safe" hidden>
+  <div class="card small">
+    <h2 id="resT">KO 승리</h2>
+    <p class="sub" id="resS"></p>
+    <div class="stats" id="resStats"></div>
+    <div class="row"><button id="bAgain" class="pri">다시 하기</button><button id="bMenu">메뉴로</button></div>
+  </div>
+</section>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
+
+const URLS = {
+  tasks: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs',
+  wasm: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm',
+  model: {
+    lite: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+    full: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task'
+  }
+};
+
+// <detector>
+// 순수 함수/클래스만 (three.js 없이) — 좌표계: 아바타 기준 X=오른쪽, Y=위, Z=뒤(앞으로 뻗으면 음수), 단위 m
+const V3 = {
+  sub: (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }),
+  mid: (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }),
+  len: a => Math.hypot(a.x, a.y, a.z),
+  dot: (a, b) => a.x * b.x + a.y * b.y + a.z * b.z
+};
+function elbowAngle(S, E, W) {
+  const u = V3.sub(S, E), w = V3.sub(W, E), d = V3.len(u) * V3.len(w);
+  if (d < 1e-9) return 180;
+  return Math.acos(Math.max(-1, Math.min(1, V3.dot(u, w) / d))) * 180 / Math.PI;
+}
+// One Euro 필터: 느릴 땐 떨림을 세게, 빠를 땐 약하게 걸러 지연을 줄임
+class OneEuro {
+  constructor(minCut = 1, beta = 0, dCut = 1) { this.minCut = minCut; this.beta = beta; this.dCut = dCut; this.reset(); }
+  reset() { this.x = null; this.dx = 0; this.t = null; }
+  static a(cut, dt) { const r = 2 * Math.PI * cut * dt; return r / (r + 1); }
+  filter(v, t) {
+    if (this.t === null) { this.x = v; this.dx = 0; this.t = t; return v; }
+    const dt = t - this.t;
+    if (dt <= 0) return this.x;
+    const d = Math.min(dt, 0.25);
+    this.dx += OneEuro.a(this.dCut, d) * ((v - this.x) / d - this.dx);
+    this.x += OneEuro.a(this.minCut + this.beta * Math.abs(this.dx), d) * (v - this.x);
+    this.t = t;
+    return this.x;
+  }
+}
+class Filter3 {
+  constructor(mc, b, dc) { this.f = [0, 1, 2].map(() => new OneEuro(mc, b, dc)); }
+  filter(p, t) { return { x: this.f[0].filter(p.x, t), y: this.f[1].filter(p.y, t), z: this.f[2].filter(p.z, t) }; }
+  get d() { return { x: this.f[0].dx, y: this.f[1].dx, z: this.f[2].dx }; }
+  reset() { this.f.forEach(f => f.reset()); }
+}
+// 펀치 '시작'을 잡는 감지기. 끝까지 기다리지 않고 1~2프레임 만에 종류를 정함
+const TH = { speed: 1.5, elbow: 320, upper: 1.2, hook: 1.3, fwd: 1.7, hand: 2.2 };
+class PunchDetector {
+  constructor() { this.sens = 1; this.reset(); }
+  reset() { this.arm = { L: this._arm(), R: this._arm() }; }
+  _arm() { return { h: [], jit: [], nj: 0, nz: 0, armed: true, last: -9, sig: null, lastType: null }; }
+  update(p, t, ex = {}) {
+    const out = [], s = this.sens, C = V3.mid(p.shL, p.shR);
+    for (const side of ['L', 'R']) {
+      const A = this.arm[side], h = A.h;
+      if ((ex['vis' + side] ?? 1) < 0.3) { h.length = 0; continue; }
+      const S = p['sh' + side], E = p['el' + side], W = p['wr' + side];
+      const rel = V3.sub(W, C);                       // 몸통 기준 손목(몸 전체 이동은 빼고 봄)
+      const ang = elbowAngle(S, E, W);
+      const ext = V3.len(V3.sub(W, S)) / Math.max(1e-4, V3.len(V3.sub(E, S)) + V3.len(V3.sub(W, E)));
+      if (h.length && t <= h[h.length - 1].t) continue;
+      const prev = h[h.length - 1];
+      if (prev && V3.len(V3.sub(rel, prev.rel)) / (t - prev.t) > 14) continue;   // 인식 튐(순간이동)은 버림
+      h.push({ t, rel, ang, hs: ex['hs' + side] || 0 });
+      while (h.length > 3 && h[1].t <= t - 0.055) h.shift();
+      if (prev) {   // 이 손의 떨림 크기(최근 1.5초의 하위 30%) → 인식이 지저분하면 기준을 자동으로 올림. 실제 동작은 큰 값 쪽이라 영향이 적음
+        const st = V3.sub(rel, prev.rel);
+        A.jit.push([V3.len(st), Math.abs(st.z)]); if (A.jit.length > 45) A.jit.shift();
+        if (A.jit.length >= 15) { const pc = i => A.jit.map(q => q[i]).sort((x, y) => x - y)[Math.floor(A.jit.length * 0.3)]; A.nj = pc(0); A.nz = pc(1); }
+      }
+      if (!A.armed && (ext < 0.8 || t - A.last > 0.45)) A.armed = true;   // 팔을 거둬들이면 다시 장전
+      // 약 66ms 창: a(처음) → b(중간) → c(지금). 떨림은 프레임마다 방향이 뒤집히고 펀치는 같은 방향으로 이어짐
+      const a = h[0], c = h[h.length - 1];
+      if (h.length < 3 || c.t - a.t < 0.05 || c.t - a.t > 0.2) { A.sig = { ang, ext, speed: 0, av: 0, hv: 0, inward: 0, up: 0, fwd: 0 }; continue; }
+      let b = h[1]; for (const q of h) if (q !== a && q !== c && Math.abs(q.t - (a.t + c.t) / 2) < Math.abs(b.t - (a.t + c.t) / 2)) b = q;
+      const sc = (u, k) => ({ x: u.x * k, y: u.y * k, z: u.z * k });
+      const v0 = sc(V3.sub(b.rel, a.rel), 1 / (b.t - a.t)), v1 = sc(V3.sub(c.rel, b.rel), 1 / (c.t - b.t));
+      const v = sc(V3.sub(c.rel, a.rel), 1 / (c.t - a.t)), speed = V3.len(v), s0 = V3.len(v0), s1 = V3.len(v1);
+      const steady = s0 > 0.4 * TH.speed / s && V3.dot(v0, v1) > 0.5 * s0 * s1;
+      const av = (c.ang - a.ang) / (c.t - a.t), opening = c.ang > b.ang && b.ang > a.ang;
+      const hv = a.hs > 0 && c.hs > 0 ? (c.hs - a.hs) / a.hs / (c.t - a.t) : 0;
+      const inward = side === 'L' ? v.x : -v.x, up = v.y, fwd = -v.z, win = c.t - a.t;
+      const thS = Math.max(TH.speed, 4.5 * A.nj / win) / s, thF = Math.max(TH.fwd, 7.5 * A.nz / win) / s;   // 배수는 떨림만 있을 때 속도 분포의 상위 약 0.1%
+      A.sig = { ang, ext, speed, av, hv, inward, up, fwd, jit: A.nj, thS };
+      if (!A.armed || t - A.last < 0.2) continue;
+      if (speed < thS || !steady) continue;
+      if (up < -0.6 * speed) continue;                                       // 손을 내리는 동작
+      let type = null;
+      const notOut = inward > -0.3 * speed;                                  // 스트레이트는 바깥으로 벌어지지 않음(훅 준비 동작 제외)
+      const both = (f, m) => f(v0) > m && f(v1) > m;                        // 창의 앞뒤 절반 모두 그 방향으로 움직였는지
+      const m = 0.8 / s;
+      if (notOut && inward < 0.7 * speed && opening && av > TH.elbow / s && ang > 75) type = 'straight';   // 팔꿈치가 빠르게 펴짐(옆으로 휘두르는 훅 제외)
+      else if (up > TH.upper / s && up > 0.62 * speed && ang < 130 && both(q => q.y, m * 0.6)) type = 'upper';
+      else if (inward > TH.hook / s && inward > 0.62 * speed && ang > 50 && ang < 140 && both(q => side === 'L' ? q.x : -q.x, m * 0.6)) type = 'hook';
+      else if (notOut && both(q => -q.z, m) && ((fwd > thF && fwd > 0.65 * speed) || (hv > TH.hand / s && fwd > thF * 0.5))) type = 'straight';   // 깊이(z)는 가장 떨리는 축이라 더 엄격하게
+      if (type) {
+        const name = type === 'straight' ? (side === 'L' ? 'jab' : 'cross') : type;
+        A.armed = false; A.last = t; A.lastType = name;
+        out.push({ side, type: name, t, power: Math.min(1.5, speed / 3) });
+      }
+    }
+    return out;
+  }
+}
+function guardCheck(p, sw) {
+  const r = 0.62 * sw + 0.08;
+  return V3.len(V3.sub(p.wrL, p.nose)) < r && V3.len(V3.sub(p.wrR, p.nose)) < r &&
+    p.wrL.y > p.shL.y - 0.03 && p.wrR.y > p.shR.y - 0.03;
+}
+// </detector>
+
+// ---------- 기본 ----------
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const realNow = () => performance.now() / 1000;
+const isTouch = matchMedia('(pointer: coarse)').matches;
+const NAMES = { jab: '잽', cross: '스트레이트', hook: '훅', upper: '어퍼컷' };
+const DMG = { jab: 5, cross: 8, hook: 9, upper: 11 };
+const OPP_DMG = { jab: 6, cross: 9, hookL: 11, hookR: 11 };
+const DIFF = {
+  easy: { windup: 0.95, gap: [2.0, 3.2], recover: 0.75, slip: 0.08, block: 0.18, dmg: 0.75, gb: 0.45 },
+  normal: { windup: 0.72, gap: [1.4, 2.5], recover: 0.6, slip: 0.14, block: 0.28, dmg: 1, gb: 0.55 },
+  hard: { windup: 0.52, gap: [0.9, 1.8], recover: 0.48, slip: 0.2, block: 0.36, dmg: 1.25, gb: 0.65 }
+};
+const ROUND = 90;
+const D = () => DIFF[S.diff] || DIFF.normal;
+
+const SKEY = 'motion-boxing-settings';
+const S = { model: 'lite', diff: 'normal', sens: 1, view: 'third', debug: false };
+try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) {}
+const saveS = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) {} };
+
+const detector = new PunchDetector();
+detector.sens = S.sens;
+
+// ---------- three.js 장면 ----------
+const W$ = { w: innerWidth, h: innerHeight };
+const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: !isTouch, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, isTouch ? 1.5 : 2));
+const scene = new THREE.Scene();
+const BG = 0x1d0b10;
+scene.background = new THREE.Color(BG);
+scene.fog = new THREE.Fog(BG, 7, 19);
+const camera = new THREE.PerspectiveCamera(54, 1, 0.05, 80);
+camera.position.set(3, 2.2, 3);
+scene.add(new THREE.HemisphereLight(0xffe4cf, 0x2a0c12, 1.25));
+const keyL = new THREE.DirectionalLight(0xfff0dc, 2.3); keyL.position.set(1.4, 6, 3.2); scene.add(keyL);
+const rimL = new THREE.DirectionalLight(0x9bbcff, 1.3); rimL.position.set(-3, 4, -5); scene.add(rimL);
+
+const G = {
+  cyl: new THREE.CylinderGeometry(1, 1, 1, 8, 1),
+  sph: new THREE.SphereGeometry(1, 12, 9),
+  glove: new THREE.SphereGeometry(1, 14, 11),
+  torso: new THREE.CylinderGeometry(1, 0.78, 1, 10, 1),
+  trunk: new THREE.CylinderGeometry(0.9, 1, 1, 10, 1),
+  box: new THREE.BoxGeometry(1, 1, 1),
+  band: new THREE.CylinderGeometry(1, 1, 1, 18, 1, true),
+  cap: new THREE.SphereGeometry(1, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+  plane: new THREE.PlaneGeometry(1, 1)
+};
+const M = (c, o = {}) => new THREE.MeshLambertMaterial({ color: c, flatShading: true, ...o });
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+const radial = (rgba0, rgba1) => canvasTex(256, 256, (g, w) => {
+  const r = g.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2);
+  r.addColorStop(0, rgba0); r.addColorStop(1, rgba1); g.fillStyle = r; g.fillRect(0, 0, w, w);
+});
+const shadowMat = new THREE.MeshBasicMaterial({ map: radial('rgba(0,0,0,.55)', 'rgba(0,0,0,0)'), transparent: true, depthWrite: false });
+
+function buildArena() {
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(16, 40), M(0x150609));
+  floor.rotation.x = -Math.PI / 2; floor.position.y = -0.9; scene.add(floor);
+  const RS = 5.6, H = RS / 2 - 0.12;
+  const top = canvasTex(1024, 1024, (g, w, h) => {
+    g.fillStyle = '#2c5cd2'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '0,0,40'},${Math.random() * 0.05})`; g.beginPath(); g.arc(Math.random() * w, Math.random() * h, 10 + Math.random() * 40, 0, Math.PI * 2); g.fill(); }
+    g.strokeStyle = 'rgba(255,255,255,.6)'; g.lineWidth = 10; g.strokeRect(40, 40, w - 80, h - 80);
+    g.strokeStyle = 'rgba(255,255,255,.16)'; g.lineWidth = 8; g.beginPath(); g.arc(w / 2, h / 2, 150, 0, Math.PI * 2); g.stroke();
+    const tri = (x, y, sx, sy, c) => { g.fillStyle = c; g.beginPath(); g.moveTo(x, y); g.lineTo(x + sx * 170, y); g.lineTo(x, y + sy * 170); g.fill(); };
+    tri(46, 46, 1, 1, 'rgba(216,36,43,.85)'); tri(w - 46, h - 46, -1, -1, 'rgba(36,87,214,.95)');
+    g.fillStyle = 'rgba(255,255,255,.2)'; g.font = '900 64px "Black Han Sans", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('MOTION', w / 2, h / 2);
+  });
+  const sideM = M(0x7c1426);
+  const plat = new THREE.Mesh(new THREE.BoxGeometry(RS, 0.9, RS), [sideM, sideM, new THREE.MeshLambertMaterial({ map: top }), sideM, sideM, sideM]);
+  plat.position.y = -0.45; scene.add(plat);
+  const skirt = new THREE.Mesh(new THREE.BoxGeometry(RS + 0.12, 0.08, RS + 0.12), M(0xf2efe9)); skirt.position.y = -0.065; scene.add(skirt);   // 윗면을 매트보다 낮춰 겹침 깜빡임 방지
+  const postM = M(0xd9d4cf), padC = { r: 0xd8242b, b: 0x2457d6, w: 0xf2efe9 };
+  for (const [sx, sz, c] of [[-1, -1, 'r'], [1, 1, 'b'], [1, -1, 'w'], [-1, 1, 'w']]) {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.5, 10), postM); p.position.set(sx * H, 0.75, sz * H); scene.add(p);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.95, 0.2), M(padC[c])); pad.position.set(sx * (H - 0.04), 0.85, sz * (H - 0.04)); pad.rotation.y = Math.PI / 4; scene.add(pad);
+  }
+  const ropeG = new THREE.CylinderGeometry(0.022, 0.022, 2 * H, 8);
+  [0.45, 0.85, 1.25].forEach((y, i) => {
+    const m = M([0xd8242b, 0xf2efe9, 0x2457d6][i]);
+    for (const s of [-1, 1]) {
+      const a = new THREE.Mesh(ropeG, m); a.rotation.z = Math.PI / 2; a.position.set(0, y, s * H); scene.add(a);
+      const b = new THREE.Mesh(ropeG, m); b.rotation.x = Math.PI / 2; b.position.set(s * H, y, 0); scene.add(b);
+    }
+  });
+  const crowd = canvasTex(2048, 512, (g, w, h) => {
+    const gr = g.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, '#0e0407'); gr.addColorStop(0.45, '#3b1019'); gr.addColorStop(1, '#14050a');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    for (let row = 0; row < 7; row++) {
+      const y = h * 0.42 + row * h * 0.085, r = 9 + row * 2.6;
+      for (let x = (row % 2) * r; x < w + r; x += r * 2.3) {
+        g.fillStyle = `rgb(${18 + Math.random() * 22},${6 + Math.random() * 8},${10 + Math.random() * 10})`;
+        g.beginPath(); g.arc(x + Math.random() * 5, y + Math.random() * 6, r, 0, Math.PI * 2); g.fill();
+        g.fillRect(x - r * 1.1, y + r * 0.8, r * 2.2, r * 2);
+      }
+    }
+    for (let i = 0; i < 90; i++) {
+      const x = Math.random() * w, y = h * (0.38 + Math.random() * 0.52), r = 1.5 + Math.random() * 4;
+      const rg = g.createRadialGradient(x, y, 0, x, y, r * 3);
+      rg.addColorStop(0, 'rgba(255,236,205,.75)'); rg.addColorStop(1, 'rgba(255,200,150,0)');
+      g.fillStyle = rg; g.fillRect(x - r * 3, y - r * 3, r * 6, r * 6);
+    }
+  });
+  crowd.wrapS = THREE.RepeatWrapping; crowd.repeat.set(2, 1);
+  const wall = new THREE.Mesh(new THREE.CylinderGeometry(12, 12, 9, 48, 1, true), new THREE.MeshBasicMaterial({ map: crowd, side: THREE.BackSide, fog: false }));
+  wall.position.y = 3; scene.add(wall);
+  const beamM = new THREE.MeshBasicMaterial({ color: 0xffd9a8, transparent: true, opacity: 0.045, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  for (const [x, z, r] of [[0, 0, 2.0], [-2.3, 1.7, 1.0], [2.3, -1.7, 1.0]]) {
+    const c = new THREE.Mesh(new THREE.ConeGeometry(r, 7, 28, 1, true), beamM); c.position.set(x, 3.5, z); scene.add(c);
+  }
+  const pool = new THREE.Mesh(G.plane, new THREE.MeshBasicMaterial({ map: radial('rgba(255,236,200,.22)', 'rgba(255,236,200,0)'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  pool.rotation.x = -Math.PI / 2; pool.position.y = 0.004; pool.scale.set(4.4, 4.4, 1); scene.add(pool);
+}
+buildArena();
+
+// ---------- 캐릭터 ----------
+const _bt = new THREE.Vector3(), UPV = new THREE.Vector3(0, 1, 0);
+function bone(m, a, b, r) {
+  _bt.subVectors(b, a); const L = _bt.length() || 1e-4;
+  m.position.copy(a).addScaledVector(_bt, 0.5);
+  m.quaternion.setFromUnitVectors(UPV, _bt.multiplyScalar(1 / L));
+  m.scale.set(r, L, r);
+}
+const T = Array.from({ length: 8 }, () => new THREE.Vector3()), _m4 = new THREE.Matrix4();
+class Fighter {
+  constructor(o) {
+    this.o = o;
+    const mk = (geo, mat) => { const m = new THREE.Mesh(geo, mat); scene.add(m); return m; };
+    const two = (geo, mat) => ({ L: mk(geo, mat), R: mk(geo, mat) });
+    this.mSkin = M(o.skin);
+    this.mGl = { L: M(o.glove), R: M(o.glove) };
+    const mTr = M(o.trunk), mBelt = M(o.belt), mShoe = M(o.shoe), mCuff = M(0xf3eee6);
+    this.ua = two(G.cyl, this.mSkin); this.fa = two(G.cyl, this.mSkin);
+    this.th = two(G.cyl, this.mSkin); this.sn = two(G.cyl, this.mSkin);
+    this.jS = two(G.sph, this.mSkin); this.jE = two(G.sph, this.mSkin); this.jK = two(G.sph, this.mSkin);
+    this.gl = { L: mk(G.glove, this.mGl.L), R: mk(G.glove, this.mGl.R) };
+    this.cuff = two(G.cyl, mCuff); this.foot = two(G.box, mShoe);
+    this.torso = mk(G.torso, this.mSkin); this.trunk = mk(G.trunk, mTr); this.belt = mk(G.cyl, mBelt); this.neck = mk(G.cyl, this.mSkin);
+    const H = this.head = new THREE.Group(); scene.add(H);
+    const dark = M(0x1a1113), part = (geo, mat, s, p, rz = 0) => { const m = new THREE.Mesh(geo, mat); m.scale.set(...s); m.position.set(...p); m.rotation.z = rz; H.add(m); return m; };
+    part(G.sph, this.mSkin, [0.1, 0.12, 0.112], [0, 0, 0]);
+    part(G.sph, this.mSkin, [0.084, 0.06, 0.09], [0, -0.058, -0.02]);
+    part(G.sph, this.mSkin, [0.017, 0.022, 0.02], [0, -0.004, -0.115]);
+    for (const s of [-1, 1]) {
+      part(G.sph, dark, [0.013, 0.013, 0.013], [s * 0.037, 0.018, -0.103]);
+      part(G.box, dark, [0.04, 0.012, 0.012], [s * 0.037, 0.044, -0.104], o.kind === 'op' ? s * 0.38 : -s * 0.08);
+      part(G.sph, this.mSkin, [0.018, 0.03, 0.022], [s * 0.1, 0, 0]);
+    }
+    if (o.kind === 'op') {
+      const band = part(G.band, M(0xffc933, { side: THREE.DoubleSide }), [0.104, 0.028, 0.116], [0, 0.056, 0]);
+      band.rotation.x = 0.12;
+      part(G.box, dark, [0.064, 0.015, 0.018], [0, -0.03, -0.108]);
+    } else {
+      part(G.cap, M(0x2a1b16), [0.105, 0.126, 0.117], [0, 0.008, 0.006]);
+    }
+    this.shadow = mk(G.plane, shadowMat); this.shadow.rotation.x = -Math.PI / 2; this.shadow.position.y = 0.006;
+    this.hide1p = [this.head, this.torso, this.neck, this.jS.L, this.jS.R, this.trunk, this.belt];
+  }
+  setPose(J, F) {
+    const s = this.o.size;
+    for (const k of ['L', 'R']) {
+      bone(this.ua[k], J['sh' + k], J['el' + k], 0.05 * s);
+      bone(this.fa[k], J['el' + k], J['wr' + k], 0.043 * s);
+      bone(this.th[k], J['hip' + k], J['kn' + k], 0.078 * s);
+      bone(this.sn[k], J['kn' + k], J['an' + k], 0.058 * s);
+      this.jS[k].position.copy(J['sh' + k]); this.jS[k].scale.setScalar(0.072 * s);
+      this.jE[k].position.copy(J['el' + k]); this.jE[k].scale.setScalar(0.048 * s);
+      this.jK[k].position.copy(J['kn' + k]); this.jK[k].scale.setScalar(0.07 * s);
+      const dir = T[0].subVectors(J['wr' + k], J['el' + k]).normalize();
+      const g = this.gl[k];
+      g.position.copy(J['wr' + k]).addScaledVector(dir, 0.055 * s);
+      g.quaternion.setFromUnitVectors(UPV, dir);
+      g.scale.set(0.088 * s, 0.112 * s, 0.098 * s);
+      T[1].copy(J['wr' + k]).addScaledVector(dir, -0.04 * s);
+      bone(this.cuff[k], T[1], J['wr' + k], 0.053 * s);
+      const f = this.foot[k];
+      f.position.copy(J['an' + k]).addScaledVector(F.fwd, 0.06); f.position.y = Math.max(0.045, J['an' + k].y - 0.035);
+      f.rotation.set(0, Math.atan2(-F.fwd.x, -F.fwd.z), 0);
+      f.scale.set(0.1 * s, 0.08 * s, 0.26 * s);
+    }
+    const hipM = T[2].addVectors(J.hipL, J.hipR).multiplyScalar(0.5);
+    const shM = T[3].addVectors(J.shL, J.shR).multiplyScalar(0.5);
+    const up = T[4].subVectors(shM, hipM); const tl = up.length() || 0.4; up.multiplyScalar(1 / tl);
+    const right = T[5].subVectors(J.shR, J.shL); const sw = right.length() || 0.36;
+    right.addScaledVector(up, -right.dot(up)).normalize();
+    const back = T[6].crossVectors(right, up);
+    _m4.makeBasis(right, up, back);
+    this.torso.quaternion.setFromRotationMatrix(_m4); this.trunk.quaternion.copy(this.torso.quaternion); this.belt.quaternion.copy(this.torso.quaternion);
+    this.torso.position.copy(hipM).addScaledVector(up, tl * 0.56);
+    this.torso.scale.set(sw * 0.6 * this.o.chest, tl * 1.14, 0.125 * s);
+    this.trunk.position.copy(hipM).addScaledVector(up, -0.05);
+    this.trunk.scale.set(0.19 * s * this.o.chest, 0.24, 0.135 * s);
+    this.belt.position.copy(hipM).addScaledVector(up, 0.08);
+    this.belt.scale.set(0.185 * s * this.o.chest, 0.05, 0.13 * s);
+    const hu = T[7].subVectors(J.head, shM); const hl = hu.length() || 0.25; hu.multiplyScalar(1 / hl);
+    T[1].copy(shM).addScaledVector(hu, 0.02);
+    T[0].copy(J.head).addScaledVector(hu, -0.07 * s);
+    bone(this.neck, T[1], T[0], 0.052 * s);
+    right.addScaledVector(hu, -right.dot(hu)).normalize();
+    back.crossVectors(right, hu);
+    _m4.makeBasis(right, hu, back);
+    this.head.quaternion.setFromRotationMatrix(_m4);
+    this.head.position.copy(J.head); this.head.scale.setScalar(s);
+    this.shadow.position.x = hipM.x; this.shadow.position.z = hipM.z;
+    this.shadow.scale.set(0.95 * s, 0.75 * s, 1);
+  }
+  firstPerson(on) { for (const m of this.hide1p) m.visible = !on; }
+}
+const player = new Fighter({ kind: 'me', skin: 0xe0ab86, glove: 0x2a6cff, trunk: 0x1c3fae, belt: 0xf2efe9, shoe: 0xf5f2ee, size: 1, chest: 1 });
+const opp = new Fighter({ kind: 'op', skin: 0xb9774f, glove: 0xe12a25, trunk: 0xb5121e, belt: 0xffc933, shoe: 0x1b1214, size: 1.1, chest: 1.14 });
+
+// ---------- 포즈 계산 ----------
+const PLF = { right: new THREE.Vector3(1, 0, 0), fwd: new THREE.Vector3(0, 0, -1) };   // 나: -Z 방향을 봄
+const OPF = { right: new THREE.Vector3(-1, 0, 0), fwd: new THREE.Vector3(0, 0, 1) };   // 상대: +Z 방향을 봄
+const ARM = [0.29, 0.27], LEG = [0.45, 0.44];
+const JK = ['head', 'shL', 'shR', 'elL', 'elR', 'wrL', 'wrR', 'hipL', 'hipR', 'knL', 'knR', 'anL', 'anR'];
+const makeJ = () => Object.fromEntries(JK.map(k => [k, new THREE.Vector3()]));
+function L2W(out, F, root, x, y, z, s = 1) {
+  return out.set(root.x + (F.right.x * x - F.fwd.x * z) * s, root.y + y * s, root.z + (F.right.z * x - F.fwd.z * z) * s);
+}
+const _d = new THREE.Vector3(), _pp = new THREE.Vector3();
+function ik2(Sh, Tg, a, b, pole, out) {
+  _d.subVectors(Tg, Sh); let L = _d.length();
+  if (L < 1e-5) return out.copy(Sh).addScaledVector(pole, a);
+  _d.multiplyScalar(1 / L); L = clamp(L, Math.abs(a - b) + 1e-3, a + b - 1e-3);
+  const x = (a * a - b * b + L * L) / (2 * L), h = Math.sqrt(Math.max(0, a * a - x * x));
+  _pp.copy(pole).addScaledVector(_d, -pole.dot(_d));
+  if (_pp.lengthSq() < 1e-8) _pp.set(0, -1, 0);
+  _pp.normalize();
+  return out.copy(Sh).addScaledVector(_d, x).addScaledVector(_pp, h);
+}
+function procPose(J, F, root, s, q) {
+  const y0 = 0.95 - q.duck * 0.6, ys = 1.43 - q.duck, yh = 1.69 - q.duck;
+  L2W(J.hipL, F, root, -0.11, y0 + q.b, 0, s); L2W(J.hipR, F, root, 0.11, y0 + q.b, 0, s);
+  L2W(J.shL, F, root, -0.2 + q.lean * 0.75, ys + q.b, q.twist, s);
+  L2W(J.shR, F, root, 0.2 + q.lean * 0.75, ys + q.b, -q.twist, s);
+  L2W(J.head, F, root, q.lean + q.headX, yh + q.b, -0.02 + q.headZ - q.duck * 0.2, s);
+  L2W(J.wrL, F, root, q.wrL[0] + q.lean * 0.7, q.wrL[1] - q.duck + q.b, q.wrL[2] - q.duck * 0.1, s);
+  L2W(J.wrR, F, root, q.wrR[0] + q.lean * 0.7, q.wrR[1] - q.duck + q.b, q.wrR[2] - q.duck * 0.1, s);
+  feet(J, F, root, s);
+}
+function feet(J, F, root, s = 1) { L2W(J.anL, F, root, -0.15, 0.08, -0.16, s); L2W(J.anR, F, root, 0.16, 0.08, 0.17, s); }
+const _pl = new THREE.Vector3();
+function limbs(J, F, s, arms = true) {
+  for (const k of ['L', 'R']) {
+    const o = k === 'L' ? -1 : 1;
+    if (arms) { _pl.set(0, -1, 0).addScaledVector(F.right, o * 0.55).addScaledVector(F.fwd, -0.25); ik2(J['sh' + k], J['wr' + k], ARM[0] * s, ARM[1] * s, _pl, J['el' + k]); }
+    _pl.copy(F.fwd).addScaledVector(F.right, o * 0.25);
+    ik2(J['hip' + k], J['an' + k], LEG[0] * s, LEG[1] * s, _pl, J['kn' + k]);
+  }
+}
+const _f = new THREE.Vector3();
+function fall(J, root, F, k) {          // KO: 발을 축으로 뒤로 넘어짐
+  const th = 1.42 * (1 - (1 - k) ** 2), c = Math.cos(th), sn = Math.sin(th);
+  for (const key of JK) {
+    const p = J[key]; _f.subVectors(p, root);
+    const u = _f.y, bk = -(_f.x * F.fwd.x + _f.z * F.fwd.z), r = _f.x * F.right.x + _f.z * F.right.z;
+    const nu = u * c - bk * sn, nb = u * sn + bk * c;
+    p.set(root.x + F.right.x * r - F.fwd.x * nb, root.y + nu + 0.1 * sn, root.z + F.right.z * r - F.fwd.z * nb);
+  }
+}
+function spring(off, vel, dt, k = 170, c = 15) {
+  if (dt <= 0) return;
+  vel.addScaledVector(off, -k * dt).multiplyScalar(Math.max(0, 1 - c * dt));
+  off.addScaledVector(vel, dt);
+}
+function bez(out, a, b, c, u) {
+  const v = 1 - u;
+  return out.set(v * v * a.x + 2 * v * u * b.x + u * u * c.x, v * v * a.y + 2 * v * u * b.y + u * u * c.y, v * v * a.z + 2 * v * u * b.z + u * u * c.z);
+}
+let gt = 0;   // 게임 시간(슬로모션 반영)
+class ArmAnim {   // 감지 즉시 재생하는 펀치 모션: 뻗기 → 멈춤 → 회수
+  constructor() { this.on = false; }
+  start(o) { Object.assign(this, o); this.on = true; this.t0 = gt; this.fired = false; }
+  sample(out, base) {
+    const e = gt - this.t0;
+    if (e < this.ext) return bez(out, this.from, this.ctrl, this.to, 1 - (1 - e / this.ext) ** 3), 1;
+    if (!this.fired) { this.fired = true; this.onImpact?.(); }
+    if (!this.on) return 0;
+    if (e < this.ext + this.hold) return out.copy(this.to), 1;
+    if (e < this.ext + this.hold + this.ret) { const r = (e - this.ext - this.hold) / this.ret; return out.copy(this.to).lerp(base, r * r * (3 - 2 * r)), 1; }
+    this.on = false; return 0;
+  }
+}
+function ctrlPoint(type, from, to, out, F) {
+  const c = from.clone();
+  if (type === 'hook') { c.addScaledVector(F.right, out * 0.36).addScaledVector(F.fwd, 0.22); c.y += 0.05; }
+  else if (type === 'upper') { c.addScaledVector(F.fwd, 0.12); c.y -= 0.2; }
+  else { c.lerp(to, 0.5); c.y += 0.03; }
+  return c;
+}
+function poleFor(type, out, F) {
+  const p = new THREE.Vector3();
+  if (type === 'hook') p.copy(F.right).multiplyScalar(out).add(new THREE.Vector3(0, 0.5, 0));
+  else if (type === 'upper') p.set(0, -1, 0).addScaledVector(F.right, out * 0.3);
+  else p.set(0, -1, 0).addScaledVector(F.right, out * 0.6);
+  return p;
+}
+
+// ---------- 상태 ----------
+const PL = { hp: 100, ko: 0, root: new THREE.Vector3(0, 0, 0.42), J: makeJ(), anim: { L: new ArmAnim(), R: new ArmAnim() }, knock: new THREE.Vector3(), knockV: new THREE.Vector3(), flash: { L: 0, R: 0 } };
+const O = {
+  hp: 100, ko: 0, state: 'guard', st: 0, next: 2, atk: null, lean: 0, leanTo: 0, flash: 0, blockedRow: 0, staggerDur: 0.5,
+  root: new THREE.Vector3(0, 0, -0.42), J: makeJ(), anim: { L: new ArmAnim(), R: new ArmAnim() }, headOff: new THREE.Vector3(), headVel: new THREE.Vector3(),
+  set(s) { this.state = s; this.st = 0; }
+};
+const man = { x: 0, y: 0, tx: 0, ty: 0, guard: false, keys: new Set(), pad: new Set() };
+const game = { state: 'menu', mode: null, left: ROUND, cd: 0, cdShown: 0, prev: null, endLeft: 0, recal: false, result: null };
+const stats = {};
+const resetStats = () => Object.assign(stats, { thrown: 0, landed: 0, blocked: 0, slipped: 0, maxCombo: 0, dodges: 0, taken: 0, guarded: 0, inferSum: 0, inferN: 0, latSum: 0, latN: 0 });
+resetStats();
+let combo = 0, comboT = -9, slowLeft = 0, slowScale = 1, shakeAmp = 0, vign = 0;
+const headOff = () => {
+  const cam = game.mode === 'cam' && Body.cal;
+  return { x: (cam ? Body.head.x : 0) + man.x, y: (cam ? Body.head.y : 0) + man.y };
+};
+const isGuard = () => (game.mode === 'cam' && Body.cal && Body.guard) || man.guard;
+function neutralHead(out) {
+  if (game.mode === 'cam' && Body.cal) return out.set(0, 0.95 + Body.cal.headUp, 0.42 + Body.cal.headZ);
+  return out.set(0, 1.67, 0.4);
+}
+
+// ---------- 카메라 추적 ----------
+const LM = { nose: 0, earL: 7, earR: 8, shL: 11, shR: 12, elL: 13, elR: 14, wrL: 15, wrR: 16, piL: 17, piR: 18, inL: 19, inR: 20, hipL: 23, hipR: 24 };
+const RK = ['nose', 'earL', 'earR', 'shL', 'shR', 'elL', 'elR', 'wrL', 'wrR', 'hipL', 'hipR'];
+const Body = {
+  cal: null, flip: 1, sm: {}, smD: {}, smT: 0, f: {}, head: { x: 0, y: 0 }, rootX: 0, drop: 0, guard: false, gc: 0, seen: 0, seenSince: 0, swPx: 0,
+  fh: { x: new OneEuro(1.2, 2.5, 1), y: new OneEuro(1.2, 2.5, 1), r: new OneEuro(1, 2, 1), d: new OneEuro(1.2, 3, 1) },
+  reset(keepCal = false) {
+    if (!keepCal) this.cal = null;
+    this.sm = {}; this.smD = {};
+    for (const k of RK) this.f[k] = k.startsWith('wr') ? new Filter3(2.0, 6, 1.2) : new Filter3(1.4, 4, 1.2);
+    Object.values(this.fh).forEach(f => f.reset());
+    detector.reset();
+  },
+  onPose(lm, wl, t, info) {
+    const vis = i => lm ? (lm[i].visibility ?? 1) : 0;
+    if (!lm || !wl || vis(11) < 0.4 || vis(12) < 0.4) { this.seenSince = 0; drawSkeleton(null); return; }
+    if (!this.seenSince) this.seenSince = t;
+    this.seen = t;
+    if (!this.cal) this.flip = wl[0].y < 0 ? 1 : -1;      // MediaPipe 월드 좌표는 y가 아래쪽(+)
+    const P = {};
+    for (const k in LM) { const w = wl[LM[k]]; P[k] = { x: -w.x, y: -w.y * this.flip, z: w.z }; }
+    const Wd = info.w, Hd = info.h, px = i => ({ x: lm[i].x * Wd, y: lm[i].y * Hd });
+    const a = px(11), b = px(12), swPx = Math.hypot(a.x - b.x, a.y - b.y);
+    this.swPx = this.swPx ? this.swPx + (swPx - this.swPx) * 0.04 : swPx;
+    const n = px(0), e1 = px(7), e2 = px(8);
+    const headPx = { x: (n.x + e1.x + e2.x) / 3, y: (n.y + e1.y + e2.y) / 3 };
+    const h1 = px(23), h2 = px(24), hipPx = { x: (h1.x + h2.x) / 2, y: (h1.y + h2.y) / 2 }, hipVis = Math.min(vis(23), vis(24));
+    if (game.state === 'calib') Calib.add(P, vis, swPx, headPx, hipPx, info, t);
+    if (this.cal) {
+      const c = this.cal, sw = this.swPx;
+      this.head.x = this.fh.x.filter(-(headPx.x - c.head.x) / sw, t);
+      this.head.y = this.fh.y.filter(-(headPx.y - c.head.y) / sw, t);
+      this.rootX = this.fh.r.filter(hipVis > 0.3 ? clamp(-(hipPx.x - c.hip.x) / sw * c.swW, -0.8, 0.8) : 0, t);
+      this.drop = this.fh.d.filter(clamp(-this.head.y * c.swW - (c.noseUp - P.nose.y), 0, 0.42), t);
+      const hs = (w, p1, p2) => { const W0 = px(w), A = px(p1), B = px(p2); return (Math.hypot(A.x - W0.x, A.y - W0.y) + Math.hypot(B.x - W0.x, B.y - W0.y)) / (2 * sw); };
+      const ev = detector.update(P, t, { visL: vis(15), visR: vis(16), hsL: hs(15, 17, 19), hsR: hs(16, 18, 20) });
+      for (const e of ev) playerPunch(e.side, e.type, e.power);
+    }
+    for (const k of RK) { this.sm[k] = this.f[k].filter(P[k], t); this.smD[k] = this.f[k].d; }
+    this.smT = t;
+    if (this.cal) {
+      this.gc = clamp(this.gc + (guardCheck(this.sm, this.cal.swW) ? 1 : -1), -3, 3);
+      if (this.gc >= 2) this.guard = true; else if (this.gc <= -2) this.guard = false;
+    }
+    drawSkeleton(lm);
+  }
+};
+Body.reset();
+
+const Calib = {
+  start() { this.samples = []; this.okSince = null; setRing(0); $('calHint').textContent = '카메라 앞에 서 주세요'; },
+  add(P, vis, swPx, headPx, hipPx, info, t) {
+    let hint = null;
+    if (Math.min(vis(0), vis(11), vis(12)) < 0.6) hint = '얼굴과 어깨가 보이게 서 주세요';
+    else if (swPx > info.w * 0.5) hint = '너무 가까워요. 한두 걸음 뒤로 가 주세요';
+    else if (swPx < info.w * 0.09) hint = '너무 멀어요. 조금 앞으로 와 주세요';
+    else if (Math.min(vis(15), vis(16)) < 0.4) hint = '양손이 화면에 보이게 해 주세요';
+    else if (!(P.wrL.y > P.shL.y - 0.02 && P.wrR.y > P.shR.y - 0.02)) hint = '양손을 얼굴 앞으로 올려 주세요';
+    if (hint) { this.samples = []; this.okSince = null; setRing(0); $('calHint').textContent = hint; return; }
+    if (this.okSince === null) this.okSince = t;
+    this.samples.push({ P, swPx, headPx, hipPx });
+    const p = clamp((t - this.okSince) / 1.3, 0, 1);
+    setRing(p); $('calHint').textContent = '좋아요, 그대로…';
+    if (p >= 1) this.finish();
+  },
+  finish() {
+    const s = this.samples, med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+    Body.cal = {
+      head: { x: med(s.map(o => o.headPx.x)), y: med(s.map(o => o.headPx.y)) },
+      hip: { x: med(s.map(o => o.hipPx.x)), y: med(s.map(o => o.hipPx.y)) },
+      swPx: med(s.map(o => o.swPx)),
+      swW: clamp(med(s.map(o => Math.hypot(o.P.shL.x - o.P.shR.x, o.P.shL.y - o.P.shR.y, o.P.shL.z - o.P.shR.z))), 0.22, 0.5),
+      noseUp: med(s.map(o => o.P.nose.y)),
+      headUp: med(s.map(o => (o.P.earL.y + o.P.earR.y) / 2)),
+      headZ: med(s.map(o => (o.P.earL.z + o.P.earR.z) / 2))
+    };
+    Body.swPx = Body.cal.swPx; Body.reset(true);
+    sfx('tick'); calibDone();
+  }
+};
+
+const Tracker = {
+  video: $('vid'), stream: null, lm: null, delegate: '', running: false, lastTs: 0, fpsN: 0, fpsT: 0,
+  stat: { infer: 0, fps: 0, lat: null },
+  async start(onProgress) {
+    if (!window.isSecureContext) throw Object.assign(new Error('insecure'), { name: 'Insecure' });
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('nocam'), { name: 'NotFoundError' });
+    const tries = [
+      { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, max: 60 } }, audio: false },
+      { video: { facingMode: 'user' }, audio: false },
+      { video: true, audio: false }
+    ];
+    let err;
+    for (const c of tries) {
+      try { this.stream = await navigator.mediaDevices.getUserMedia(c); break; }
+      catch (e) { err = e; if (e.name === 'NotAllowedError' || e.name === 'SecurityError') throw e; }
+    }
+    if (!this.stream) throw err || new Error('nocam');
+    const v = this.video; v.srcObject = this.stream; v.muted = true; v.playsInline = true;
+    await v.play().catch(() => {});
+    await new Promise(r => { if (v.readyState >= 2 && v.videoWidth) r(); else v.addEventListener('loadeddata', r, { once: true }); });
+    if (game.state !== 'loading') return;
+    onProgress('인식 엔진 불러오는 중…', null);
+    const vision = await import(URLS.tasks);
+    const files = await vision.FilesetResolver.forVisionTasks(URLS.wasm);
+    if (game.state !== 'loading') return;
+    const buf = await fetchBytes(URLS.model[S.model] || URLS.model.lite, (got, total) => onProgress('인식 모델 받는 중…', total ? got / total : null, got, total));
+    if (game.state !== 'loading') return;
+    onProgress('인식 모델 준비 중…', 1);
+    const opts = delegate => ({ baseOptions: { modelAssetBuffer: new Uint8Array(buf), delegate }, runningMode: 'VIDEO', numPoses: 1, minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+    try { this.lm = await vision.PoseLandmarker.createFromOptions(files, opts('GPU')); this.delegate = 'GPU'; }
+    catch (e) { console.warn('GPU 실패, CPU로 전환', e); this.lm = await vision.PoseLandmarker.createFromOptions(files, opts('CPU')); this.delegate = 'CPU'; }
+    this.loop();
+  },
+  loop() {
+    const v = this.video; this.running = true;
+    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+      const step = (n, meta) => { if (!this.running) return; this.process(meta); v.requestVideoFrameCallback(step); };
+      v.requestVideoFrameCallback(step);
+    } else {
+      let last = -1;
+      const raf = () => { if (!this.running) return; if (v.currentTime !== last) { last = v.currentTime; this.process(null); } requestAnimationFrame(raf); };
+      requestAnimationFrame(raf);
+    }
+  },
+  process(meta) {   // 새 카메라 프레임마다 1번, 항상 최신 프레임만 처리
+    const v = this.video;
+    if (document.hidden || !this.lm || v.readyState < 2 || !v.videoWidth) return;
+    const ov = $('ov');
+    if (ov.width !== v.videoWidth || ov.height !== v.videoHeight) { ov.width = v.videoWidth; ov.height = v.videoHeight; sizeCam(); }
+    const ts = Math.max(this.lastTs + 1, Math.round(performance.now())); this.lastTs = ts;
+    const t0 = performance.now();
+    let res;
+    try { res = this.lm.detectForVideo(v, ts); } catch (e) { console.error(e); return; }
+    const t1 = performance.now();
+    const st = this.stat;
+    st.infer = st.infer ? st.infer + (t1 - t0 - st.infer) * 0.15 : t1 - t0;
+    if (meta && meta.captureTime > 0 && meta.captureTime < t1) { const l = t1 - meta.captureTime; st.lat = st.lat == null ? l : st.lat + (l - st.lat) * 0.15; }
+    this.fpsN++; if (t1 - this.fpsT > 1000) { st.fps = this.fpsN * 1000 / (t1 - this.fpsT); this.fpsN = 0; this.fpsT = t1; }
+    if (game.state === 'fight') { stats.inferSum += t1 - t0; stats.inferN++; if (st.lat != null) { stats.latSum += st.lat; stats.latN++; } }
+    Body.onPose(res.landmarks?.[0] || null, res.worldLandmarks?.[0] || null, t1 / 1000, { w: v.videoWidth, h: v.videoHeight });
+  },
+  stop() {
+    this.running = false;
+    try { this.lm?.close(); } catch (e) {}
+    this.lm = null;
+    this.stream?.getTracks().forEach(t => t.stop()); this.stream = null;
+    this.video.srcObject = null;
+  }
+};
+async function fetchBytes(url, onp) {
+  const r = await fetch(url);
+  if (!r.ok) throw Object.assign(new Error('model ' + r.status), { name: 'ModelError' });
+  const total = +r.headers.get('content-length') || 0;
+  if (!r.body?.getReader) { const b = new Uint8Array(await r.arrayBuffer()); onp(b.length, total); return b; }
+  const rd = r.body.getReader(), parts = []; let got = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onp(got, total); }
+  const out = new Uint8Array(got); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+// ---------- 전투 ----------
+function playerPunch(side, type, power = 1) {
+  if (game.state !== 'fight' || PL.ko) return;
+  const A = PL.anim[side];
+  if (A.on && gt - A.t0 < A.ext + A.hold) return;
+  stats.thrown++; PL.flash[side] = 0.35;
+  let reaction = null;
+  if (O.state === 'guard') {
+    const r = Math.random();
+    if (r < D().slip) { reaction = 'slip'; O.set('slip'); O.leanTo = (Math.random() < 0.5 ? -1 : 1) * 0.2; }
+    else if (r < D().slip + D().block) O.set('block');
+  }
+  const h = O.J.head, to = new THREE.Vector3(), o = side === 'L' ? -1 : 1;
+  if (type === 'hook') to.set(h.x + o * 0.16, h.y - 0.01, h.z + 0.06);      // 왼손 훅 → 상대 머리의 내 쪽 왼편
+  else if (type === 'upper') to.set(h.x, h.y - 0.1, h.z + 0.15);
+  else to.set(h.x + o * 0.03, h.y - 0.02, h.z + 0.2);
+  const from = PL.J['wr' + side].clone();
+  A.start({ from, to, ctrl: ctrlPoint(type, from, to, o, PLF), ext: 0.085, hold: 0.05, ret: 0.17, pole: poleFor(type, o, PLF), onImpact: () => resolvePlayerHit(side, type, power, reaction, to) });
+  sfx('whoosh', 0.5);
+}
+function resolvePlayerHit(side, type, power, reaction, at) {
+  if (game.state !== 'fight' || O.ko) return;
+  if (reaction === 'slip') { stats.slipped++; callout('빗나감', 'info'); combo = 0; return; }
+  const st = O.state, d = D();
+  let block = 0;
+  if (st === 'guard') block = d.gb * { jab: 1, cross: 0.85, hook: 0.55, upper: 0.45 }[type];
+  if (st === 'block') block = type === 'upper' ? 0.6 : 0.92;
+  if (Math.random() < block) {
+    stats.blocked++; combo = 0; O.blockedRow++; sfx('block', 0.8); sparks(at, 6, '#cfd8ff'); callout('막힘', 'info');
+    if (O.blockedRow >= 3) { O.blockedRow = 0; O.staggerDur = 0.6; O.set('stagger'); callout('가드 붕괴!', 'good'); }
+    return;
+  }
+  O.blockedRow = 0;
+  let dmg = DMG[type] * (0.85 + 0.2 * clamp(power, 0, 1.5)), label = NAMES[type] + '!';
+  if (st === 'windup' || st === 'strike') { dmg *= 1.6; label = '카운터!'; O.anim.L.on = O.anim.R.on = false; }
+  else if (st === 'recover' || st === 'stagger') dmg *= 1.2;
+  combo = gt - comboT < 1.1 ? combo + 1 : 1; comboT = gt;
+  dmg *= Math.min(1.6, 1 + 0.12 * (combo - 1));
+  stats.landed++; stats.maxCombo = Math.max(stats.maxCombo, combo);
+  O.hp = Math.max(0, O.hp - dmg); O.flash = 1;
+  const o = side === 'L' ? -1 : 1;
+  if (type === 'hook') O.headVel.x -= o * 1.9; else if (type === 'upper') { O.headVel.y += 1.4; O.headVel.z -= 1.0; } else O.headVel.z -= 2.0;   // 월드 기준: 상대 뒤쪽은 -Z
+  sfx('hit', 0.7 + 0.3 * clamp(power, 0, 1.5)); sparks(at, 14, '#ffd75e'); floatText(at, Math.round(dmg)); shake(0.35);
+  callout(label, 'good');
+  if (O.hp <= 0) { koOpp(); return; }
+  if (st === 'windup' || st === 'strike' || (combo >= 3 && st !== 'stagger')) { O.staggerDur = combo >= 3 ? 0.65 : 0.5; O.set('stagger'); }
+}
+function startAttack() {
+  const w = [['jab', 0.34], ['cross', 0.3], ['hookL', 0.18], ['hookR', 0.18]];
+  let r = Math.random(), kind = 'jab';
+  for (const [n, p] of w) { if ((r -= p) <= 0) { kind = n; break; } }
+  O.atk = { kind, side: kind === 'jab' || kind === 'hookL' ? 'L' : 'R' };
+  O.set('windup');
+}
+const _nh = new THREE.Vector3();
+function launchStrike() {
+  const a = O.atk, o = a.side === 'L' ? -1 : 1, h = neutralHead(_nh), to = new THREE.Vector3();
+  if (a.kind === 'hookL') to.set(h.x + 0.16, h.y, h.z - 0.05);        // 상대 왼손 훅 → 내 오른쪽 머리
+  else if (a.kind === 'hookR') to.set(h.x - 0.16, h.y, h.z - 0.05);
+  else to.set(h.x, h.y - 0.02, h.z - 0.2);
+  const type = a.kind.startsWith('hook') ? 'hook' : 'straight', from = O.J['wr' + a.side].clone();
+  O.anim[a.side].start({ from, to, ctrl: ctrlPoint(type, from, to, o, OPF), ext: 0.13, hold: 0.06, ret: 0.3, pole: poleFor(type, o, OPF), onImpact: () => resolveOppHit(a, to) });
+  sfx('whoosh', 0.9);
+}
+function resolveOppHit(a, at) {
+  if (game.state !== 'fight' || O.state !== 'strike' || PL.ko) return;
+  const h = headOff();
+  let dodged;
+  if (a.kind === 'hookL') dodged = h.y < -0.4 || h.x < -0.45;
+  else if (a.kind === 'hookR') dodged = h.y < -0.4 || h.x > 0.45;
+  else dodged = Math.abs(h.x) > 0.4 || h.y < -0.4;
+  if (dodged) { stats.dodges++; callout('피함!', 'good'); slowmo(0.45, 0.28); sfx('whoosh', 0.6); return; }
+  let dmg = OPP_DMG[a.kind] * D().dmg;
+  if (isGuard()) { dmg *= 0.15; stats.guarded++; callout('가드', 'info'); sfx('block', 1); shake(0.3); sparks(at, 6, '#cfd8ff'); }
+  else {
+    stats.taken++; callout('맞았다!', 'bad'); sfx('hit', 1); shake(1); vign = 0.55;
+    if (a.kind === 'hookL') PL.knockV.x -= 1.6; else if (a.kind === 'hookR') PL.knockV.x += 1.6; else PL.knockV.z += 1.8;
+  }
+  PL.hp = Math.max(0, PL.hp - dmg); combo = 0;
+  if (PL.hp <= 0) koPlayer();
+}
+function koOpp() { O.ko = 0.001; O.set('ko'); O.anim.L.on = O.anim.R.on = false; callout('KO!', 'good'); sfx('bell'); slowmo(0.35, 1.2); endFight('koWin'); }
+function koPlayer() { PL.ko = 0.001; callout('KO…', 'bad'); sfx('bell'); slowmo(0.4, 1.0); endFight('koLose'); }
+function endFight(kind) { if (game.state !== 'fight') return; game.state = 'end'; game.result = kind; game.endLeft = 2.0; }
+function updateOpp(dt) {
+  O.st += dt;
+  const d = D();
+  switch (O.state) {
+    case 'guard': if (game.state === 'fight' && !PL.ko && gt >= O.next) startAttack(); break;
+    case 'windup': if (game.state !== 'fight') O.set('guard'); else if (O.st >= d.windup) { O.set('strike'); launchStrike(); } break;
+    case 'strike': if (O.st >= 0.2) O.set('recover'); break;
+    case 'recover': if (O.st >= d.recover) { O.set('guard'); O.next = gt + rand(...d.gap); } break;
+    case 'slip': if (O.st >= 0.42) O.set('guard'); break;
+    case 'block': if (O.st >= 0.5) O.set('guard'); break;
+    case 'stagger': if (O.st >= O.staggerDur) { O.set('guard'); O.next = gt + rand(0.5, 1.1); } break;
+    case 'ko': O.ko = Math.min(1, O.ko + dt / 0.9); break;
+  }
+  O.lean += ((O.state === 'slip' ? O.leanTo : 0) - O.lean) * Math.min(1, dt * 16);
+  O.flash = Math.max(0, O.flash - dt * 7);
+  if (O.state !== 'ko') O.root.x = Math.sin(gt * 0.55) * 0.12;
+  if (PL.ko) PL.ko = Math.min(1, PL.ko + dt / 0.9);
+  for (const k of ['L', 'R']) PL.flash[k] = Math.max(0, PL.flash[k] - dt);
+}
+
+// ---------- 매 프레임 포즈 ----------
+const _w = new THREE.Vector3(), _e1 = new THREE.Vector3(), _e2 = new THREE.Vector3();
+function updatePlayerPose(dt) {
+  const J = PL.J, F = PLF, tracked = game.mode === 'cam' && Body.cal && Body.sm.shL;
+  const k = Math.min(1, dt * 14);
+  man.x += (man.tx - man.x) * k; man.y += (man.ty - man.y) * k;
+  PL.root.set(tracked ? Body.rootX : 0, 0, 0.42);
+  if (tracked) {
+    const age = clamp(realNow() - Body.smT, 0, 0.045);   // 다음 카메라 프레임 전까지 속도로 살짝 예측
+    const set = (out, key) => { const p = Body.sm[key], v = Body.smD[key]; return out.set(PL.root.x + p.x + v.x * age, 0.95 - Body.drop + p.y + v.y * age, PL.root.z + p.z + v.z * age); };
+    for (const key of ['shL', 'shR', 'elL', 'elR', 'wrL', 'wrR', 'hipL', 'hipR']) set(J[key], key);
+    J.head.addVectors(set(_e1, 'earL'), set(_e2, 'earR')).multiplyScalar(0.5);
+    if (man.x || man.y) { const dx = man.x * 0.17, dy = Math.min(0, man.y) * 0.3; for (const key of ['head', 'shL', 'shR', 'elL', 'elR', 'wrL', 'wrR']) { J[key].x += dx; J[key].y += dy; } }
+    feet(J, F, PL.root);
+    limbs(J, F, 1, false);
+  } else {
+    const g = man.guard, b = Math.sin(gt * 4.6) * 0.012;
+    procPose(J, F, PL.root, 1, { b, lean: man.x * 0.17, duck: Math.max(0, -man.y) * 0.32, twist: 0, headX: 0, headZ: 0,
+      wrL: g ? [-0.07, 1.6, -0.17] : [-0.1, 1.53, -0.26], wrR: g ? [0.07, 1.6, -0.17] : [0.1, 1.51, -0.24] });
+    limbs(J, F, 1);
+  }
+  if (PL.ko) { fall(J, PL.root, F, PL.ko); limbs(J, F, 1); }
+  spring(PL.knock, PL.knockV, dt); J.head.add(PL.knock);
+  for (const s of ['L', 'R']) {
+    const A = PL.anim[s];
+    if (A.on && A.sample(_w, J['wr' + s])) { J['wr' + s].copy(_w); ik2(J['sh' + s], J['wr' + s], ARM[0], ARM[1], A.pole, J['el' + s]); }
+  }
+  player.setPose(J, F);
+}
+function updateOppPose(dt) {
+  const J = O.J, s = 1.08, a = O.atk, st = O.state, b = Math.sin(gt * 4.3) * 0.014;
+  const q = { b, lean: O.lean, duck: 0, twist: 0, headX: Math.sin(gt * 1.3) * 0.02, headZ: 0, wrL: [-0.1, 1.52, -0.27], wrR: [0.1, 1.5, -0.25] };
+  if (st === 'block') { q.wrL = [-0.075, 1.6, -0.17]; q.wrR = [0.075, 1.6, -0.17]; }
+  if (st === 'recover') { const k = Math.min(1, O.st / 0.15); q.wrL = [-0.16, lerp(1.52, 1.3, k), -0.22]; q.wrR = [0.16, lerp(1.5, 1.28, k), -0.2]; q.headZ = -0.03; }
+  if (st === 'stagger') { q.headZ = 0.05; q.wrL = [-0.18, 1.3, -0.2]; q.wrR = [0.18, 1.28, -0.2]; }
+  if (a && (st === 'windup' || st === 'strike')) {
+    const o = a.side === 'L' ? -1 : 1, k = st === 'strike' ? 1 : Math.min(1, O.st / (D().windup * 0.7));
+    if (st === 'windup') q['wr' + a.side] = a.kind.startsWith('hook') ? [o * lerp(0.1, 0.42, k), lerp(1.51, 1.47, k), lerp(-0.26, -0.1, k)] : [o * lerp(0.1, 0.17, k), lerp(1.51, 1.44, k), lerp(-0.26, -0.04, k)];
+    q.twist = st === 'strike' ? o * 0.08 : -o * 0.07 * k;
+    q.headZ = st === 'strike' ? -0.02 : 0.02 * k;
+  }
+  procPose(J, OPF, O.root, s, q);
+  if (O.ko) fall(J, O.root, OPF, O.ko);
+  limbs(J, OPF, s);
+  spring(O.headOff, O.headVel, dt); J.head.add(O.headOff);
+  for (const side of ['L', 'R']) {
+    const A = O.anim[side];
+    if (A.on && A.sample(_w, J['wr' + side])) { J['wr' + side].copy(_w); ik2(J['sh' + side], J['wr' + side], ARM[0] * s, ARM[1] * s, A.pole, J['el' + side]); }
+  }
+  const glow = st === 'windup' && a ? Math.min(1, O.st / D().windup) : 0;
+  for (const side of ['L', 'R']) { const on = a && a.side === side ? glow : 0; opp.mGl[side].emissive.setRGB(on * 1.0, on * 0.62, on * 0.05); }
+  opp.mSkin.emissive.setScalar(O.flash * 0.35);
+  opp.setPose(J, OPF);
+}
+
+// ---------- 카메라 ----------
+const camPos = new THREE.Vector3(3, 2.2, 3), camLook = new THREE.Vector3(0, 1.3, 0), curLook = new THREE.Vector3(0, 1.3, 0);
+function updateCamera(real) {
+  const portrait = W$.w / W$.h < 0.9;
+  const inPlay = ['count', 'fight', 'pause', 'lost', 'end', 'result'].includes(game.state) || (game.state === 'calib' && game.recal);
+  const first = inPlay && S.view === 'first' && !PL.ko;
+  const fov = first ? (portrait ? 84 : 72) : portrait ? 70 : 54;
+  if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  player.firstPerson(first);
+  if (!inPlay && game.state !== 'calib') {
+    const a = gt * 0.1 + 0.9;
+    camPos.set(Math.sin(a) * 3.3, 1.9, Math.cos(a) * 3.3); camLook.set(0, 1.2, 0);
+  } else if (first) {
+    camPos.copy(PL.J.head); camPos.y += 0.07; camPos.z += 0.16;          // 눈보다 살짝 뒤·위: 내 장갑이 화면을 덮지 않게
+    camLook.copy(O.J.head); camLook.y -= 0.16;
+  } else {
+    const fx = PL.root.x * 0.6;                                          // 오른 어깨 너머: 나는 왼쪽 아래, 상대는 가운데
+    if (portrait) camPos.set(0.78 + fx, 2.62, 2.55); else camPos.set(0.92 + fx, 2.26, 1.92);
+    camLook.set(fx * 0.4 - 0.16, 1.38, -0.45);
+  }
+  const k = first ? 1 : 1 - Math.exp(-real * 6);
+  camera.position.lerp(camPos, k); curLook.lerp(camLook, first ? 1 : k);
+  camera.lookAt(curLook);
+  if (shakeAmp > 0) { camera.position.x += (Math.random() - 0.5) * shakeAmp * 0.06; camera.position.y += (Math.random() - 0.5) * shakeAmp * 0.04; shakeAmp = Math.max(0, shakeAmp - real * 4); }
+}
+
+// ---------- 효과(2D 캔버스) ----------
+const fxC = $('fx'), fx = fxC.getContext('2d');
+const parts = [], texts = [];
+const _sp = new THREE.Vector3();
+function toScreen(v) { _sp.copy(v).project(camera); return { x: (_sp.x + 1) / 2 * W$.w, y: (1 - _sp.y) / 2 * W$.h, z: _sp.z }; }
+function sparks(at, n, color) {
+  const p = toScreen(at);
+  for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, sp = rand(160, 520); parts.push({ x: p.x, y: p.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(0.18, 0.32), max: 0.32, color }); }
+}
+function floatText(at, n) { texts.push({ at: at.clone(), text: String(n), life: 0.8 }); }
+function shake(a) { shakeAmp = Math.max(shakeAmp, a); }
+function slowmo(scale, dur) { slowScale = scale; slowLeft = dur; }
+function drawFx(real) {
+  const w = W$.w, h = W$.h, u = Math.min(w, h) / 700;
+  fx.clearRect(0, 0, w, h);
+  if (vign > 0) {
+    const g = fx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.75);
+    g.addColorStop(0, 'rgba(220,20,30,0)'); g.addColorStop(1, `rgba(220,20,30,${vign})`); fx.fillStyle = g; fx.fillRect(0, 0, w, h);
+    vign = Math.max(0, vign - real * 1.4);
+  }
+  if (game.state === 'fight' && O.state === 'windup' && O.atk) {
+    const p = clamp(O.st / D().windup, 0, 1), s = toScreen(O.J['wr' + O.atk.side]), kind = O.atk.kind;
+    if (kind.startsWith('hook')) {
+      const right = kind === 'hookL', g = fx.createLinearGradient(right ? w : 0, 0, right ? w - w * 0.22 : w * 0.22, 0);
+      g.addColorStop(0, `rgba(255,70,50,${0.15 + 0.35 * p})`); g.addColorStop(1, 'rgba(255,70,50,0)'); fx.fillStyle = g; fx.fillRect(0, 0, w, h);
+    }
+    fx.lineWidth = 5 * u + 1; fx.strokeStyle = `rgba(255,201,51,${0.45 + 0.55 * p})`;
+    fx.beginPath(); fx.arc(s.x, s.y, lerp(90, 24, p) * u + 6, 0, Math.PI * 2); fx.stroke();
+    fx.fillStyle = 'rgba(255,201,51,.22)'; fx.beginPath(); fx.arc(s.x, s.y, 24 * u + 6, 0, Math.PI * 2); fx.fill();
+    const txt = kind === 'hookL' ? '← 왼쪽으로 빼거나 숙이기' : kind === 'hookR' ? '오른쪽으로 빼거나 숙이기 →' : '옆으로 빼거나 숙이기';
+    label(txt, w / 2, h * 0.14 + 16 * u, 20 * u + 8, '#ffc933');
+  }
+  if (game.state === 'fight' && (O.state === 'recover' || O.state === 'stagger')) { const s = toScreen(O.J.head); label('지금!', s.x + 90 * u + 20, s.y, 26 * u + 8, '#ffc933'); }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const q = parts[i]; q.life -= real; if (q.life <= 0) { parts.splice(i, 1); continue; }
+    const a = q.life / q.max; fx.strokeStyle = q.color; fx.globalAlpha = a; fx.lineWidth = 3 * u + 1;
+    fx.beginPath(); fx.moveTo(q.x, q.y); q.x += q.vx * real; q.y += q.vy * real; fx.lineTo(q.x, q.y); fx.stroke(); fx.globalAlpha = 1;
+  }
+  for (let i = texts.length - 1; i >= 0; i--) {
+    const q = texts[i]; q.life -= real; if (q.life <= 0) { texts.splice(i, 1); continue; }
+    const s = toScreen(q.at); fx.globalAlpha = Math.min(1, q.life * 3); label(q.text, s.x + 30 * u, s.y - 30 * u - (0.8 - q.life) * 70 * u, 34 * u + 8, '#fff'); fx.globalAlpha = 1;
+  }
+}
+function label(t, x, y, size, color) {
+  fx.font = `400 ${size}px "Black Han Sans", sans-serif`; fx.textAlign = 'center'; fx.textBaseline = 'middle';
+  fx.lineWidth = Math.max(3, size / 6); fx.strokeStyle = '#000'; fx.lineJoin = 'round'; fx.strokeText(t, x, y);
+  fx.fillStyle = color; fx.fillText(t, x, y);
+}
+
+// ---------- 카메라 미리보기 스켈레톤 ----------
+const ovx = $('ov').getContext('2d');
+const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24]];
+function drawSkeleton(lm) {
+  const c = $('ov'), W = c.width, H = c.height;
+  ovx.clearRect(0, 0, W, H);
+  if (!lm || $('cam').hidden) return;
+  const P = i => [W - lm[i].x * W, lm[i].y * H], ok = i => (lm[i].visibility ?? 1) > 0.3;
+  ovx.lineWidth = Math.max(2, W / 150); ovx.strokeStyle = 'rgba(255,255,255,.85)'; ovx.lineCap = 'round';
+  for (const [a, b] of BONES) { if (!ok(a) || !ok(b)) continue; ovx.beginPath(); ovx.moveTo(...P(a)); ovx.lineTo(...P(b)); ovx.stroke(); }
+  const dot = (i, r, col) => { if (!ok(i)) return; ovx.fillStyle = col; ovx.beginPath(); ovx.arc(...P(i), r, 0, Math.PI * 2); ovx.fill(); };
+  dot(0, W / 60, 'rgba(255,255,255,.9)');
+  dot(15, W / 45, PL.flash.L > 0 ? '#ffc933' : '#2f74ff');
+  dot(16, W / 45, PL.flash.R > 0 ? '#ffc933' : '#2f74ff');
+}
+function sizeCam() {
+  const v = $('vid'), cam = $('cam'), ar = (v.videoWidth || 4) / (v.videoHeight || 3);
+  cam.style.aspectRatio = `${v.videoWidth || 4} / ${v.videoHeight || 3}`;
+  if (cam.classList.contains('big')) {
+    const mw = W$.w * 0.9, mh = W$.h * (W$.w / W$.h < 0.9 ? 0.56 : 0.6);
+    let w = mw, h = w / ar; if (h > mh) { h = mh; w = h * ar; }
+    cam.style.width = w + 'px'; cam.style.height = h + 'px';
+  } else { cam.style.width = ''; cam.style.height = ''; }
+}
+
+// ---------- 소리 ----------
+let ac = null, noise = null;
+function audioInit() {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state === 'suspended') ac.resume();
+    if (!noise) { noise = ac.createBuffer(1, ac.sampleRate * 0.5, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  } catch (e) { ac = null; }
+}
+function sfx(kind, p = 1) {
+  if (!ac || ac.state !== 'running') return;
+  const t = ac.currentTime, out = ac.destination;
+  const env = (node, peak, dec, delay = 0) => { const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t + delay); g.gain.exponentialRampToValueAtTime(peak, t + delay + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dec); node.connect(g); g.connect(out); return g; };
+  const nz = (type, freq, q, peak, dec, sweep) => { const s = ac.createBufferSource(); s.buffer = noise; const f = ac.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq, t); if (sweep) f.frequency.exponentialRampToValueAtTime(sweep, t + dec); f.Q.value = q; s.connect(f); env(f, peak, dec); s.start(t); s.stop(t + dec + 0.05); };
+  const tone = (f0, f1, peak, dec, type = 'sine', delay = 0) => { const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t + delay); if (f1) o.frequency.exponentialRampToValueAtTime(f1, t + delay + dec); env(o, peak, dec, delay); o.start(t + delay); o.stop(t + delay + dec + 0.05); };
+  if (kind === 'hit') { nz('bandpass', 1300, 0.8, 0.55 * p, 0.09); tone(130, 45, 0.8 * p, 0.16); }
+  else if (kind === 'block') { nz('lowpass', 520, 0.7, 0.45 * p, 0.11); tone(90, 60, 0.35 * p, 0.1); }
+  else if (kind === 'whoosh') nz('bandpass', 1900, 1.2, 0.13 * p, 0.15, 450);
+  else if (kind === 'tick') tone(880, 0, 0.12, 0.08, 'triangle');
+  else if (kind === 'bell') for (const d of [0, 0.32]) [1250, 1870, 2630].forEach((f, i) => tone(f, 0, 0.16 / (i + 1), 1.3, 'sine', d));
+}
+
+// ---------- UI ----------
+function show(id, on = true) { $(id).hidden = !on; }
+function callout(text, kind = 'info') { const el = $('callout'); el.textContent = text; el.className = ''; void el.offsetWidth; el.className = 'show ' + kind; }
+function setRing(p) { $('calRing').style.strokeDashoffset = String(276.5 * (1 - p)); }
+function setLoad(title, frac, sub = '') {
+  $('loadT').textContent = title; $('loadS').textContent = sub;
+  $('loadP').classList.toggle('ind', frac == null);
+  $('loadBar').style.width = frac == null ? '' : Math.round(frac * 100) + '%';
+}
+const mb = n => (n / 1048576).toFixed(1) + ' MB';
+function errText(e) {
+  const n = e && e.name;
+  if (n === 'Insecure') return '카메라는 https 주소나 localhost에서만 켜져요. 폰에서는 https로 올린 주소로 열어 주세요.';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return '카메라 권한이 거부됐어요. 주소창 옆 권한 설정에서 카메라를 허용한 뒤 다시 눌러 주세요.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return '카메라를 찾지 못했어요.';
+  if (n === 'NotReadableError') return '다른 앱이 카메라를 쓰고 있어요. 그 앱을 닫고 다시 시도해 주세요.';
+  if (n === 'ModelError' || n === 'TypeError') return '인식 엔진이나 모델을 받지 못했어요. 인터넷 연결을 확인해 주세요.';
+  return '카메라나 인식 엔진을 시작하지 못했어요. (' + String(e && e.message || e).split(/[\n;]/)[0].slice(0, 90) + ')';
+}
+function hud(on) { show('hud', on); show('tools', on); }
+function toMenu() {
+  Tracker.stop(); game.mode = null; game.state = 'menu';
+  ['hud', 'tools', 'cam', 'perf', 'dbg', 'pad', 'pause', 'result', 'calib', 'load'].forEach(id => show(id, false));
+  $('app').classList.remove('pad-on'); show('menu');
+  O.set('guard'); O.ko = 0; PL.ko = 0; O.hp = PL.hp = 100;
+}
+function resetFight() {
+  PL.hp = 100; PL.ko = 0; O.hp = 100; O.ko = 0; O.set('guard'); O.atk = null; O.blockedRow = 0; O.lean = 0;
+  PL.anim.L.on = PL.anim.R.on = O.anim.L.on = O.anim.R.on = false;
+  combo = 0; comboT = -9; game.left = ROUND; resetStats(); parts.length = texts.length = 0;
+}
+function beginCountdown() {
+  ['menu', 'calib', 'load', 'result', 'pause'].forEach(id => show(id, false));
+  $('cam').classList.remove('big'); sizeCam();
+  hud(true); resetFight();
+  game.state = 'count'; game.cd = 3.6; game.cdShown = 4;
+  if (game.mode === 'cam') { show('perf'); show('cam'); try { navigator.wakeLock?.request('screen').catch(() => {}); } catch (e) {} }
+  show('dbg', S.debug && game.mode === 'cam');
+  const pad = game.mode === 'key' && isTouch; show('pad', pad); $('app').classList.toggle('pad-on', pad);
+}
+function calibDone() {
+  if (game.recal) { game.recal = false; show('calib', false); $('cam').classList.remove('big'); sizeCam(); hud(true); game.state = 'fight'; return; }
+  beginCountdown();
+}
+async function startCam() {
+  audioInit(); show('msg', false);
+  game.mode = 'cam'; game.state = 'loading'; show('menu', false); show('load'); setLoad('카메라 켜는 중…', null, '권한을 묻는 창이 뜨면 허용해 주세요');
+  try {
+    await Tracker.start((title, frac, got, total) => setLoad(title, frac, got ? mb(got) + (total ? ' / ' + mb(total) : '') : ''));
+    if (game.state !== 'loading') { Tracker.stop(); return; }
+    show('load', false); show('cam'); $('cam').classList.add('big'); sizeCam();
+    Body.reset(); game.state = 'calib'; game.recal = false; show('calib'); Calib.start();
+  } catch (e) {
+    console.error(e);
+    if (game.state !== 'loading') return;
+    toMenu(); $('msg').textContent = errText(e); show('msg');
+  }
+}
+function startKeys() { audioInit(); show('msg', false); game.mode = 'key'; beginCountdown(); }
+function pause() { if (game.state !== 'fight' && game.state !== 'count') return; game.prev = game.state; game.state = 'pause'; show('pause'); show('bRecal', game.mode === 'cam'); }
+function resume() { if (game.state !== 'pause') return; show('pause', false); game.state = game.prev || 'fight'; }
+function recalibrate() { show('pause', false); hud(false); game.recal = true; game.state = 'calib'; Body.cal = null; $('cam').classList.add('big'); sizeCam(); show('calib'); Calib.start(); }
+function showResult() {
+  const r = game.result, me = Math.round(PL.hp), op = Math.round(O.hp);
+  const title = r === 'koWin' ? 'KO 승리' : r === 'koLose' ? 'KO 패배' : me > op ? '판정승' : me < op ? '판정패' : '무승부';
+  $('resT').textContent = title;
+  $('resS').textContent = r === 'time' ? `남은 체력 ${me} 대 ${op}` : r === 'koWin' ? `${Math.round(ROUND - game.left)}초 만에 쓰러뜨렸어요` : '다시 붙어 봐요';
+  const acc = stats.thrown ? Math.round(stats.landed / stats.thrown * 100) : 0;
+  const items = [[stats.thrown, '던진 펀치'], [acc + '%', '적중률'], [stats.maxCombo, '최대 콤보'], [stats.dodges, '피한 공격'], [stats.guarded, '막은 공격'], [stats.taken, '맞은 횟수']];
+  if (stats.inferN) items.push([(stats.inferSum / stats.inferN).toFixed(1) + 'ms', '평균 인식'], [stats.latN ? Math.round(stats.latSum / stats.latN) + 'ms' : '—', '캡처→결과'], [Tracker.delegate || '—', '실행 장치']);
+  $('resStats').innerHTML = items.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join('');
+  hud(false); show('pad', false); show('result'); game.state = 'result';
+}
+let uiT = 0;
+function uiTick(real) {
+  uiT += real;
+  $('hpMe').style.width = PL.hp + '%'; $('hpOp').style.width = O.hp + '%';
+  if (uiT < 0.1) return;
+  uiT = 0;
+  $('hpMeN').textContent = Math.ceil(PL.hp); $('hpOpN').textContent = Math.ceil(O.hp);
+  const sec = Math.max(0, Math.ceil(game.left)); $('timer').textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const c = $('combo'); if (combo >= 2 && gt - comboT < 1.3) { c.textContent = combo + ' 콤보'; c.classList.add('on'); } else c.classList.remove('on');
+  $('guardTag').classList.toggle('on', !!isGuard());
+  if (!$('perf').hidden) {
+    const s = Tracker.stat;
+    $('perf').innerHTML = `인식 <b>${s.infer.toFixed(1)}</b>ms · ${Tracker.delegate} ${S.model === 'full' ? 'Full' : 'Lite'}<br>카메라 <b>${Math.round(s.fps)}</b>fps · 화면 <b>${Math.round(renderFps)}</b>fps<br>캡처→결과 ${s.lat == null ? '측정 불가' : `<b>${Math.round(s.lat)}</b>ms`}`;
+  }
+  if (!$('dbg').hidden) {
+    const sv = S.sens, row = (l, v, m, t) => `<div class="dr"><span>${l}</span><i style="--w:${Math.round(clamp(v / m, 0, 1) * 100)}%"></i><em>${t}</em></div>`;
+    let html = '';
+    for (const [side, nm] of [['L', '왼손'], ['R', '오른손']]) {
+      const A = detector.arm[side], g = A.sig;
+      html += `<h4>${nm}${A.lastType ? ' · 마지막 ' + NAMES[A.lastType] : ''}</h4>`;
+      if (!g) { html += '<div class="dr"><span>신호 없음</span></div>'; continue; }
+      const dir = Math.max(g.fwd, g.inward, g.up) === g.up ? '위' : Math.max(g.fwd, g.inward) === g.inward ? '안쪽' : '앞';
+      html += row('팔 펴짐', Math.max(0, g.av), TH.elbow / sv, Math.round(g.av) + '°/s') + row('손 속도', g.speed, TH.speed / sv * 2, g.speed.toFixed(1) + 'm/s') + row('방향', 1, 1, dir);
+    }
+    const h = headOff();
+    html += `<h4>머리 · 가드 ${isGuard() ? '켜짐' : '꺼짐'}</h4>` + row('좌우', Math.abs(h.x), 0.45, h.x.toFixed(2)) + row('숙임', Math.max(0, -h.y), 0.4, (-h.y).toFixed(2));
+    $('dbg').innerHTML = html;
+  }
+}
+function tick(dt, real) {
+  if (game.state === 'count') {
+    game.cd -= dt;
+    const n = Math.ceil(game.cd - 0.6);
+    if (n !== game.cdShown) {
+      game.cdShown = n;
+      if (n > 0) { callout(String(n), 'info'); sfx('tick'); }
+      else { callout('파이트!', 'good'); sfx('bell'); game.state = 'fight'; O.next = gt + 1.3; }
+    }
+  } else if (game.state === 'fight') {
+    game.left -= dt;
+    if (game.left <= 0) { game.left = 0; callout('타임!', 'info'); sfx('bell'); endFight('time'); }
+    if (game.mode === 'cam' && Body.cal && realNow() - Body.seen > 1.0) { game.state = 'lost'; show('lost'); }
+  } else if (game.state === 'lost') {
+    if (Body.seenSince && realNow() - Body.seen < 0.2 && realNow() - Body.seenSince > 0.5) { show('lost', false); game.state = 'fight'; }
+  } else if (game.state === 'end') { game.endLeft -= real; if (game.endLeft <= 0) showResult(); }
+  if (game.state !== 'pause' && game.state !== 'lost') updateOpp(dt);
+}
+
+// ---------- 입력 ----------
+const KEYP = { j: ['L', 'jab'], k: ['R', 'cross'], u: ['L', 'hook'], i: ['R', 'hook'], n: ['L', 'upper'], m: ['R', 'upper'] };
+function syncManual() {
+  const k = man.keys, p = man.pad, has = (...a) => a.some(x => k.has(x));
+  man.tx = ((has('d', 'arrowright') || p.has('R')) ? 0.8 : 0) - ((has('a', 'arrowleft') || p.has('L')) ? 0.8 : 0);
+  man.ty = (has('s', 'arrowdown') || p.has('D')) ? -0.8 : 0;
+  man.guard = has(' ', 'w', 'arrowup') || p.has('G');
+}
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(k) && game.state !== 'menu') e.preventDefault();
+  if (e.repeat) return;
+  if (KEYP[k]) playerPunch(...KEYP[k], 1);
+  else if (k === 'p' || k === 'escape') { if (game.state === 'pause') resume(); else pause(); }
+  else if (k === 'v') toggleView();
+  man.keys.add(k); syncManual();
+});
+addEventListener('keyup', e => { man.keys.delete(e.key.toLowerCase()); syncManual(); });
+addEventListener('blur', () => { man.keys.clear(); syncManual(); });
+for (const b of document.querySelectorAll('#pad [data-k]')) {
+  const k = b.dataset.k, on = v => { if (v) man.pad.add(k); else man.pad.delete(k); b.classList.toggle('on', v); syncManual(); };
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture?.(e.pointerId); on(true); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, () => on(false));
+}
+for (const b of document.querySelectorAll('#pad [data-p]')) b.addEventListener('pointerdown', e => { e.preventDefault(); const [s, t] = b.dataset.p.split(':'); playerPunch(s, t, 1); });
+function toggleView() { S.view = S.view === 'first' ? 'third' : 'first'; saveS(); syncSettings(); }
+$('bCam').onclick = startCam;
+$('bKey').onclick = startKeys;
+$('bLoadCancel').onclick = toMenu;
+$('bCalCancel').onclick = toMenu;
+$('bPause').onclick = pause;
+$('bResume').onclick = resume;
+$('bRecal').onclick = recalibrate;
+$('bQuit').onclick = toMenu;
+$('bAgain').onclick = () => { if (game.mode === 'cam' && Tracker.running) beginCountdown(); else if (game.mode === 'key') startKeys(); else toMenu(); };
+$('bMenu').onclick = toMenu;
+$('bView').onclick = toggleView;
+$('bFull').onclick = () => { try { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.().catch(() => {}); } catch (e) {} };
+function syncSettings() {
+  for (const seg of document.querySelectorAll('.seg')) for (const b of seg.children) b.setAttribute('aria-pressed', String(String(S[seg.dataset.s]) === b.dataset.v));
+  $('sens').value = S.sens; $('sensV').textContent = Number(S.sens).toFixed(2);
+  detector.sens = S.sens;
+  if (game.mode === 'cam' && ['count', 'fight'].includes(game.state)) show('dbg', S.debug);
+}
+for (const seg of document.querySelectorAll('.seg')) seg.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const v = b.dataset.v; S[seg.dataset.s] = v === 'true' ? true : v === 'false' ? false : v; saveS(); syncSettings();
+});
+$('sens').addEventListener('input', e => { S.sens = +e.target.value; saveS(); syncSettings(); });
+syncSettings();
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+// ---------- 루프 ----------
+function resize() {
+  W$.w = innerWidth; W$.h = innerHeight;
+  renderer.setSize(W$.w, W$.h, false);
+  camera.aspect = W$.w / W$.h; camera.updateProjectionMatrix();
+  const r = Math.min(devicePixelRatio || 1, 2); fxC.width = W$.w * r; fxC.height = W$.h * r; fx.setTransform(r, 0, 0, r, 0, 0);
+  sizeCam();
+}
+addEventListener('resize', resize); resize();
+let manual = false, lastMs = performance.now(), fpsN = 0, fpsT = 0, renderFps = 0;
+function stepOnce(real, draw = true) {
+  let sc = 1; if (slowLeft > 0) { slowLeft -= real; sc = slowScale; }
+  const frozen = game.state === 'pause' || game.state === 'lost';
+  const dt = frozen ? 0 : real * sc;
+  gt += dt;
+  tick(dt, real);
+  updatePlayerPose(dt); updateOppPose(dt); updateCamera(real);
+  if (draw) { renderer.render(scene, camera); drawFx(real); uiTick(real); }
+}
+function frame(ms) {
+  if (manual) return;
+  requestAnimationFrame(frame);
+  const real = Math.min(0.05, Math.max(0, (ms - lastMs) / 1000)); lastMs = ms;
+  fpsN++; fpsT += real; if (fpsT >= 0.5) { renderFps = fpsN / fpsT; fpsN = 0; fpsT = 0; }
+  stepOnce(real);
+}
+requestAnimationFrame(frame);
+
+// 테스트용 핸들 (게임에는 영향 없음)
+window.__mb = {
+  game, PL, O, stats, S, detector, Body,
+  punch: (s, t) => playerPunch(s, t, 1), attack: kind => { O.atk = { kind, side: kind === 'jab' || kind === 'hookL' ? 'L' : 'R' }; O.set('windup'); },
+  manual(on) { manual = on; if (!on) { lastMs = performance.now(); requestAnimationFrame(frame); } },
+  step(n = 1, dt = 1 / 60) { for (let i = 0; i < n; i++) stepOnce(dt, i === n - 1); },
+  hold(key, on) { if (on) man.keys.add(key); else man.keys.delete(key); syncManual(); }
+};
+</script>
+</body>
+</html>
