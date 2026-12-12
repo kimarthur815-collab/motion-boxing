@@ -224,9 +224,11 @@ import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.m
 const URLS = {
   tasks: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs',
   wasm: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm',
-  model: {
-    lite: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-    full: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task'
+  model: {   // 공식 배포처(Hugging Face) 먼저, 예전 주소는 예비
+    lite: ['https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Lite/resolve/main/pose_landmarker_lite.task',
+      'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'],
+    full: ['https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Full/resolve/main/pose_landmarker_full.task',
+      'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task']
   }
 };
 
@@ -813,7 +815,12 @@ const Tracker = {
     this.video.srcObject = null;
   }
 };
-async function fetchBytes(url, onp) {
+async function fetchBytes(urls, onp) {
+  let err;
+  for (const url of urls) { try { return await fetchOne(url, onp); } catch (e) { err = e; console.warn('모델 받기 실패:', url, e); } }
+  throw err;
+}
+async function fetchOne(url, onp) {
   const r = await fetch(url);
   if (!r.ok) throw Object.assign(new Error('model ' + r.status), { name: 'ModelError' });
   const total = +r.headers.get('content-length') || 0;
@@ -1121,8 +1128,9 @@ function errText(e) {
   if (n === 'NotAllowedError' || n === 'SecurityError') return '카메라 권한이 거부됐어요. 주소창 옆 권한 설정에서 카메라를 허용한 뒤 다시 눌러 주세요.';
   if (n === 'NotFoundError' || n === 'OverconstrainedError') return '카메라를 찾지 못했어요.';
   if (n === 'NotReadableError') return '다른 앱이 카메라를 쓰고 있어요. 그 앱을 닫고 다시 시도해 주세요.';
-  if (n === 'ModelError' || n === 'TypeError') return '인식 엔진이나 모델을 받지 못했어요. 인터넷 연결을 확인해 주세요.';
-  return '카메라나 인식 엔진을 시작하지 못했어요. (' + String(e && e.message || e).split(/[\n;]/)[0].slice(0, 90) + ')';
+  const why = ' (' + String(e && e.message || e).split(/[\n;]/)[0].slice(0, 90) + ')';
+  if (n === 'ModelError' || n === 'TypeError') return '인식 엔진이나 모델을 받지 못했어요. 인터넷 연결을 확인해 주세요.' + why;
+  return '카메라나 인식 엔진을 시작하지 못했어요.' + why;
 }
 function hud(on) { show('hud', on); show('tools', on); }
 function toMenu() {
